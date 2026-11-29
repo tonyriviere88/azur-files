@@ -188,6 +188,14 @@ Each looks like a bug or an oversight and is a measured decision:
 - **`egui_glow` leaks a couple of KB per draw call per frame** (the driver, not this code).
   Hence: one atlas for every shell icon, and icons held back from the row loop and flushed
   after it. Do not draw a texture inside a row loop — it splits the frame at every row.
+- **Video falls back from Media Foundation to the user's installed VLC**, never the other way and
+  never bundled: [`windows/vlc.rs`](src/windows/vlc.rs) loads `libvlc.dll` by name at run time (3.x
+  only, 64-bit only) when the Media Engine reports `SRC_NOT_SUPPORTED` or `DECODE`
+  (`Word::Unsupported`). `vlc::locate` answers `None` under `cfg(test)` so the suite never plays through
+  a VLC that happens to be on the machine; `real_vlc_plays_a_file_and_shows_frames` and
+  `vlc_start_up_is_timed` are the two `#[ignore]`d tests that do, from a sample in `target/sandbox`
+  (`YAFE_VLC_SAMPLE`). VLC is opened on a worker (`Player::fall_back`), because the first open costs
+  about 100 ms. Only extensions in `fs::fmt` marked `Kind::Video` reach the player at all.
 - **The D3D11 device in the video player is deliberately leaked** (`Box::leak`,
   [windows/video.rs:140](src/windows/video.rs#L140)). Releasing it deadlocks inside the
   NVIDIA driver and would hang the window on exit.

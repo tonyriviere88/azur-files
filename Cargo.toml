@@ -366,6 +366,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Com",
+    # `LoadLibraryExW` and `GetProcAddress`, for one library: the `libvlc.dll` of a VLC the user has
+    # installed, which the video player falls back to when Media Foundation has no codec for a file.
+    # Loaded by name at run time and never linked, so a machine without VLC is untouched. See
+    # `windows::vlc`.
+    "Win32_System_LibraryLoader",
     # `RegOpenKeyExW` and `RegQueryValueExW`, for one question asked of `HKEY_CLASSES_ROOT`: does
     # this machine have a thumbnail provider registered for this file type. Four key reads and no
     # COM, which is what makes it answerable on the UI thread — see `shell::providers`, and note

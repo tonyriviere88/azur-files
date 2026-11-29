@@ -246,7 +246,11 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
             event == what.0 as u32
         };
         let word = if is(MF_MEDIA_ENGINE_EVENT_ERROR) {
-            Some(Word::Failed(complaint(param1, param2)))
+            // **Two kinds of "no"**: the ones another player might get past, and the rest. A missing
+            // codec or a stream this decoder chokes on is worth a second opinion from VLC; a protected
+            // file or an unreadable one is not going to be different anywhere.
+            let why = complaint(param1, param2);
+            Some(if recoverable(param1) { Word::Unsupported(why) } else { Word::Failed(why) })
         } else if is(MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
             Some(Word::Ready)
         } else if is(MF_MEDIA_ENGINE_EVENT_PLAY) {
@@ -275,6 +279,13 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
         }
         Ok(())
     }
+}
+
+/// Whether the engine's refusal is about what *it* can decode rather than about the file or the
+/// machine — which is what [`Word::Unsupported`] is for. See [`super::Player::tick`].
+fn recoverable(err: usize) -> bool {
+    let err = err as i32;
+    err == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED.0 || err == MF_MEDIA_ENGINE_ERR_DECODE.0
 }
 
 /// Why the engine gave up, as a sentence for the middle of the panel.
@@ -685,4 +696,30 @@ fn url_for(path: &std::path::Path) -> Result<BSTR, String> {
 /// this machine will not play videos — and the panel has one line to say it in.
 fn trouble() -> String {
     "Video playback is not available".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which refusals are worth a second opinion from VLC. The line between them is the whole of the
+    /// fallback's trigger, so it is pinned: a protected or unreadable file must not be handed on, and
+    /// the two that are about what *this* decoder can do must be.
+    #[test]
+    fn only_what_this_decoder_cannot_do_is_handed_to_another_player() {
+        assert!(recoverable(MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED.0 as usize));
+        assert!(recoverable(MF_MEDIA_ENGINE_ERR_DECODE.0 as usize));
+        assert!(!recoverable(MF_MEDIA_ENGINE_ERR_ENCRYPTED.0 as usize));
+        assert!(!recoverable(MF_MEDIA_ENGINE_ERR_NETWORK.0 as usize));
+        assert!(!recoverable(0));
+    }
+
+    /// The sentence a refusal ends in is what the panel shows if nothing else can play the file.
+    #[test]
+    fn a_missing_codec_is_the_sentence_the_panel_shows_without_vlc() {
+        assert_eq!(
+            complaint(MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED.0 as usize, 0),
+            "No codec for this video"
+        );
+    }
 }

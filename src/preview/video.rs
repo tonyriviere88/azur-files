@@ -14,20 +14,40 @@
 //! play button means. [`win`] is the Media Foundation, and its header explains why the Media
 //! Engine and why frame-server mode.
 //!
+//! [`vlc`] is the second opinion: when Media Foundation says it cannot decode a file, the same file
+//! is handed to an installed VLC, and [`Backend`] is what lets everything below read the same
+//! questions off whichever one has it. See [`Player::fall_back`].
+//!
 //! # Why not on a worker
 //!
-//! Because there is nothing to put there. The engine is asynchronous by construction: opening a
-//! file returns at once and the resolver reports back on Media Foundation's own threads, so the one
-//! call that could block the window — opening the file — is already off it. What is left runs in
-//! microseconds and has to be on the UI thread anyway, because a texture is the graphics device's.
+//! Because there is nothing to put there. The Media Engine is asynchronous by construction: opening
+//! a file returns at once and the resolver reports back on Media Foundation's own threads, so the
+//! one call that could block the window — opening the file — is already off it. What is left runs
+//! in microseconds and has to be on the UI thread anyway, because a texture is the graphics
+//! device's.
+//!
+//! **VLC is the exception**, because it has no resolver of its own: making the player is about
+//! 25 ms, and the first one in a process about 100. [`Player::fall_back`] opens it on a worker and
+//! [`Player::tick`] collects it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::{TextureHandle, Vec2};
 
 #[cfg(windows)]
 #[path = "../windows/video.rs"]
 mod win;
+
+/// The fallback player: libVLC from an installed VLC. See its header, and [`Backend`] here.
+#[cfg(windows)]
+#[path = "../windows/vlc.rs"]
+mod vlc;
+
+/// Off Windows there is nothing to fall back to either, and the same empty engine stands in.
+#[cfg(not(windows))]
+mod vlc {
+    pub(crate) use super::win::Engine;
+}
 
 /// Off Windows there is no engine to drive, and [`super::kind_of`] never answers
 /// [`super::Kind::Video`] — so no `Player` is ever built. This is the shape that lets the rest of
@@ -93,6 +113,83 @@ pub enum Word {
     Ended,
     /// It will not play, and why — a sentence for the middle of the panel.
     Failed(String),
+    /// **This player cannot play it, and another might**: no codec, or a stream the decoder choked
+    /// on. The sentence is the one to show if nothing else can either. [`Player::tick`] turns it
+    /// into a try with VLC when VLC is installed, and into a [`Word::Failed`] when it is not.
+    Unsupported(String),
+}
+
+/// Whichever player has the file: Media Foundation first, VLC when Media Foundation gives up on it.
+///
+/// An enum and not a trait object because there are exactly two, both are used from the UI thread
+/// only, and the second is a *replacement* made partway through a file's life — [`Player::fall_back`]
+/// swaps one for the other and everything above carries on reading the same questions off it.
+enum Backend {
+    Media(win::Engine),
+    Vlc(vlc::Engine),
+}
+
+/// A VLC engine on its way from the worker that opened it to the UI thread.
+///
+/// libVLC's handles are raw pointers, which is why the engine is not `Send` of its own accord; what
+/// makes moving it sound is that libVLC documents its API as callable from any thread, and that the
+/// worker makes it, sends it, and never touches it again.
+struct Sent(vlc::Engine);
+
+// SAFETY: see above — one hand-over, then the receiver is the only owner.
+unsafe impl Send for Sent {}
+
+/// VLC being opened off the UI thread, and the sentence to show if it does not come.
+struct Starting {
+    engine: std::sync::mpsc::Receiver<Result<Sent, String>>,
+    /// Media Foundation's complaint, which is what the panel says if VLC cannot help either.
+    why: String,
+}
+
+/// The same call on whichever variant is held.
+macro_rules! either {
+    ($backend:expr, $engine:ident => $call:expr) => {
+        match $backend {
+            Backend::Media($engine) => $call,
+            Backend::Vlc($engine) => $call,
+        }
+    };
+}
+
+impl Backend {
+    fn words(&self) -> Vec<Word> {
+        either!(self, e => e.words().collect())
+    }
+    fn native(&self) -> Option<[u32; 2]> {
+        either!(self, e => e.native())
+    }
+    fn duration(&self) -> f64 {
+        either!(self, e => e.duration())
+    }
+    fn at(&self) -> f64 {
+        either!(self, e => e.at())
+    }
+    fn paused(&self) -> bool {
+        either!(self, e => e.paused())
+    }
+    fn play(&self) {
+        either!(self, e => e.play())
+    }
+    fn pause(&self) {
+        either!(self, e => e.pause())
+    }
+    fn seek(&self, to: f64) {
+        either!(self, e => e.seek(to))
+    }
+    fn set_muted(&self, muted: bool) {
+        either!(self, e => e.set_muted(muted))
+    }
+    fn has_audio(&self) -> bool {
+        either!(self, e => e.has_audio())
+    }
+    fn frame(&mut self, size: [u32; 2]) -> Option<egui::ColorImage> {
+        either!(self, e => e.frame(size))
+    }
 }
 
 /// How the wanted frame size is quantised, as a fraction of the file's own.
@@ -146,7 +243,14 @@ const NUDGE: u32 = 8;
 /// from the engine on the frame that draws it, because the engine is the only thing that knows and
 /// a copy would be a frame stale.
 pub struct Player {
-    engine: win::Engine,
+    engine: Backend,
+    /// What is being played, kept so a second player can be asked to try it. See [`Self::fall_back`].
+    path: PathBuf,
+    /// VLC has been tried, or is the one playing. Once is all it gets: a file both players refuse
+    /// must end in a sentence and not in a loop.
+    tried_vlc: bool,
+    /// VLC is being opened on a worker. See [`Self::fall_back`].
+    starting: Option<Starting>,
     /// The frame on show. `None` until the first one has been transferred, which is a handful of
     /// frames after opening.
     texture: Option<TextureHandle>,
@@ -210,10 +314,20 @@ impl Player {
     /// enough to show: see [`win::Engine::open`], where the preload that produces a first frame
     /// without playing is the interesting part.
     pub fn open(path: &Path, muted: bool, ctx: &egui::Context) -> Result<Self, String> {
-        let engine = win::Engine::open(path, ctx)?;
+        // **Media Foundation first**: it is already in the machine, decodes on the graphics device and
+        // costs nothing to start. If it will not even open the file — no graphics device, no Media
+        // Foundation — VLC gets the file before the panel is told anything; the complaint shown if it
+        // cannot either is Media Foundation's, which is the one that says why.
+        let (engine, tried_vlc) = match win::Engine::open(path, ctx) {
+            Ok(engine) => (Backend::Media(engine), false),
+            Err(why) => (Backend::Vlc(vlc::Engine::open(path, ctx).map_err(|_| why)?), true),
+        };
         engine.set_muted(muted);
         Ok(Self {
             engine,
+            path: path.to_path_buf(),
+            tried_vlc,
+            starting: None,
             texture: None,
             shown: [0, 0],
             native: [0, 0],
@@ -244,7 +358,26 @@ impl Player {
     /// Answers whether another frame should be asked for. **Nothing else asks**: this program is
     /// idle between events, so a playing video that did not say so would draw one frame and stop.
     pub fn tick(&mut self, ctx: &egui::Context, canvas: Vec2, scale: f32) -> bool {
-        for word in self.engine.words().collect::<Vec<_>>() {
+        // **VLC is being opened on a worker**: take it when it lands, and until then there is nothing
+        // to ask — the engine held is the one that has just given up. The worker wakes the frame loop
+        // itself when it is done, so nothing needs to keep drawing in the meantime.
+        if let Some(starting) = &self.starting {
+            match starting.engine.try_recv() {
+                Ok(Ok(Sent(engine))) => {
+                    engine.set_muted(self.muted);
+                    self.engine = Backend::Vlc(engine);
+                    self.starting = None;
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(starting) = self.starting.take() {
+                        self.failed.get_or_insert(starting.why);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            }
+        }
+
+        for word in self.engine.words() {
             match word {
                 Word::Ready => {
                     self.ready = true;
@@ -264,6 +397,14 @@ impl Player {
                 // The *first* complaint is kept, not the last: it is the useful one, and the engine
                 // often follows it with others as the graph tears itself down.
                 Word::Failed(why) => {
+                    self.failed.get_or_insert(why);
+                }
+                Word::Unsupported(why) => {
+                    if self.fall_back(ctx, &why) {
+                        // What is left in this batch was said by the player that has just been
+                        // replaced, and is about a file this one has not been asked about yet.
+                        break;
+                    }
                     self.failed.get_or_insert(why);
                 }
             }
@@ -319,6 +460,48 @@ impl Player {
         // milliseconds later, and nothing else would come back for it. See [`NUDGE`].
         self.nudge = self.nudge.saturating_sub(1);
         !self.engine.paused() || self.opening() || self.nudge > 0
+    }
+
+    /// Hand the file to VLC, which is what happens when Media Foundation says it cannot decode it.
+    ///
+    /// **Opened on a worker thread**, because the first one costs about 100 ms — the plugin scan in
+    /// `libvlc_new` is 65 to 80 of it — and every one after it about 25, which is several dropped
+    /// frames at the moment the selection lands on a video. [`Self::tick`] collects the engine when it
+    /// arrives; until then the canvas says `Opening…`, as it does for any file still being read.
+    ///
+    /// `false` when there is nobody to hand it to — it has already had its go, or the worker could not
+    /// be made — and the caller shows Media Foundation's sentence. `true` when VLC has been asked, in
+    /// which case the player is **back where it began**: nothing has been learned about the file,
+    /// nothing is on the canvas, and the patience starts again, because what is being waited on is a
+    /// different player. A machine with no VLC finds that out on the worker and `tick` then shows
+    /// `why` all the same, one frame later.
+    fn fall_back(&mut self, ctx: &egui::Context, why: &str) -> bool {
+        if self.tried_vlc {
+            return false;
+        }
+        self.tried_vlc = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (path, wake) = (self.path.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("vlc-open".to_owned()).spawn(move || {
+            // A send that finds the player gone hands the engine back inside the error, and dropping
+            // it there is what releases it — a panel closed mid-open does not leak a player.
+            let _ = tx.send(vlc::Engine::open(&path, &wake).map(Sent));
+            wake.request_repaint();
+        });
+        if spawned.is_err() {
+            return false;
+        }
+        self.starting = Some(Starting {
+            engine: rx,
+            why: why.to_owned(),
+        });
+        self.ready = false;
+        self.native = [0, 0];
+        self.duration = 0.0;
+        self.ended = false;
+        self.waited = 0;
+        self.nudge = 0;
+        true
     }
 
     /// The frame to draw, and its pixel size. `None` before the first one has arrived.

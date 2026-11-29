@@ -229,6 +229,7 @@ const MAX_EXT: usize = 12;
 /// Explorer's for everything common.
 #[rustfmt::skip]
 static TYPES: &[(&str, &str, Kind)] = &[
+    ("3gp",   "3GP video",                Kind::Video),
     ("7z",    "7-Zip archive",            Kind::Archive),
     ("aac",   "AAC audio",                Kind::Audio),
     ("ai",    "Adobe Illustrator file",   Kind::Image),
@@ -320,6 +321,7 @@ static TYPES: &[(&str, &str, Kind)] = &[
     ("ods",   "OpenDocument spreadsheet", Kind::Document),
     ("odt",   "OpenDocument text",        Kind::Document),
     ("ogg",   "Ogg audio",                Kind::Audio),
+    ("ogv",   "Ogg video",                Kind::Video),
     ("opus",  "Opus audio",               Kind::Audio),
     ("otf",   "OpenType font",            Kind::Font),
     ("parq",  "Parquet file",             Kind::Data),
