@@ -1241,15 +1241,9 @@ fn running(_pid: u32) -> bool {
     true
 }
 
-/// Private, with one exception in a test build: [`crate::shell::links`]'s naming test reaches
-/// `win::link_drop_through_the_shell` — the shell's own answer to a link drop, and so the only
-/// honest measuring stick for the names this program gives one.
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 #[path = "../windows/dnd.rs"]
 mod win;
-#[cfg(all(windows, test))]
-#[path = "../windows/dnd.rs"]
-pub(crate) mod win;
 
 #[cfg(test)]
 mod tests {

@@ -9,7 +9,8 @@ use super::*;
 /// pane's listing, for the same reason. It used to be a `fs::scan::scan` inside the popup body, on
 /// the UI thread, which is where the 22-second freeze on a chevron over a bare `\\server` came from.
 fn settle_dropdown(h: &mut Harness) -> (PathBuf, usize) {
-    for _ in 0..200 {
+    let waited = std::time::Instant::now();
+    while waited.elapsed() < std::time::Duration::from_secs(60) {
         if let Some((path, count)) = h.app.crumbs.listing() {
             return (path.to_path_buf(), count);
         }

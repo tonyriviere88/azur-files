@@ -1488,12 +1488,10 @@ fn a_fast_copy_asks_on_its_panel_and_takes_the_answer_clicked() {
             .map(|(pos, _)| pos)
     };
     let mut keep = None;
-    for _ in 0..200 {
+    let waited = std::time::Instant::now();
+    while keep.is_none() && waited.elapsed() < std::time::Duration::from_secs(60) {
         h.frame(Vec::new());
         keep = find(&h, "Keep both");
-        if keep.is_some() {
-            break;
-        }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let keep = keep.expect("the panel never asked about one.txt");
@@ -1504,7 +1502,8 @@ fn a_fast_copy_asks_on_its_panel_and_takes_the_answer_clicked() {
     h.click_at(keep + vec2(4.0, 4.0));
 
     let kept = dest.join("one (2).txt");
-    for _ in 0..200 {
+    let waited = std::time::Instant::now();
+    while waited.elapsed() < std::time::Duration::from_secs(60) {
         h.frame(Vec::new());
         if kept.exists() && h.app.ops.transfers().is_empty() {
             break;
@@ -1552,7 +1551,10 @@ fn closing_during_a_fast_copy_asks_and_closes_once_it_has_stopped() {
             .find(|(_, t)| t == want)
             .map(|(pos, _)| pos)
     };
-    for _ in 0..200 {
+    // A deadline and not a count of frames: the copy runs on the shell's own thread, beside every
+    // other test in the process.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         h.frame(Vec::new());
         if find(&h, "Keep both").is_some() {
             break;
@@ -1584,7 +1586,8 @@ fn closing_during_a_fast_copy_asks_and_closes_once_it_has_stopped() {
 
     let pressed = h.click_at(stop + vec2(4.0, 4.0));
     assert!(pressed.contains(&"Leave"), "the button did not answer: {pressed:?}");
-    for _ in 0..200 {
+    let waited = std::time::Instant::now();
+    while waited.elapsed() < std::time::Duration::from_secs(60) {
         h.frame(Vec::new());
         if closes(&h) > 0 {
             break;

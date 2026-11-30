@@ -161,8 +161,10 @@ fn a_conflict_blocks_rename_and_a_clear_rule_renames_in_one_job() {
     assert!(says(&h, "photo_001.txt"), "the preview does not show the new names");
 
     h.take_journal();
+    // One frame and no more: the names are kept for the *next* re-read of the folder, and the job
+    // this starts reports done at once under test, so a second frame can be the one that re-reads
+    // it and consumes them — a race between this check and a worker, not something to measure.
     h.frame(vec![key(egui::Key::Enter)]);
-    h.frame(Vec::new());
     assert!(h.take_journal().contains(&"BatchApply"));
     let tab = h.tab(0);
     assert!(tab.batch.is_none(), "the panel stayed open after Rename");

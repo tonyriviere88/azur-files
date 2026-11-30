@@ -326,7 +326,10 @@ fn finish(session: &mut Session) -> bool {
 /// generous — and it is a wait for the thing being waited on rather than a fixed sleep, for the
 /// same reason `Harness::settle` is.
 fn until(session: &mut Session, done: impl Fn(&Session) -> bool) -> bool {
-    for _ in 0..600 {
+    // A deadline and not a count of polls: a shell starting beside the rest of the suite takes as
+    // long as that machine takes, and a count is a promise about how fast it is.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         session.poll();
         if done(session) {
             return true;

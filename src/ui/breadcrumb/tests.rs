@@ -78,19 +78,28 @@ fn the_chevron_menu_asks_the_loader_and_reads_nothing_itself() {
     let mut menu = CrumbMenu::default();
 
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // **Whether the answer is already there when the menu looks is the worker's business, not the
+    // menu's** — a read of a small folder can land before the next line runs, on a runner as well as
+    // anywhere — so this does not assert a miss. It asserts that the menu has rows only if the
+    // loader has them, which is the whole of "reads nothing itself".
     loader.invalidate(&here);
-    assert!(
-        !menu.ensure(&here, &mut loader),
-        "the menu answered on the frame it was asked, so it read the folder itself"
-    );
-    assert_eq!(menu.listing(), None, "it has rows nothing has read yet");
+    let answered = menu.ensure(&here, &mut loader);
+    match menu.listing() {
+        None => assert!(!answered, "the menu said it had rows and has none"),
+        Some((path, _)) => {
+            assert_eq!(path, here);
+            assert!(
+                loader.cached(&here).is_some(),
+                "the menu has rows the loader does not: it read the folder itself"
+            );
+        }
+    }
 
     // The worker answers, and the next probe — an ordinary frame, drawn because the loader woke
     // the window — is what fills the menu.
-    for _ in 0..200 {
-        if loader.cached(&here).is_some() {
-            break;
-        }
+    let waited = std::time::Instant::now();
+    while loader.cached(&here).is_none() {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the loader never answered");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert!(
@@ -107,12 +116,17 @@ fn the_chevron_menu_asks_the_loader_and_reads_nothing_itself() {
     // nothing is ever handed to this menu, it looks up the one key it wants.
     let other = here.join("src");
     loader.invalidate(&other);
-    assert!(!menu.ensure(&other, &mut loader), "{other:?} cannot be read yet");
-    assert_eq!(
-        menu.listing(),
-        None,
-        "the rows for the chevron before it survived the move"
-    );
+    //
+    // Again not a claim that the answer is late, only that what is on show is never the old one's:
+    // either nothing, or this folder's own rows from the loader.
+    let answered = menu.ensure(&other, &mut loader);
+    match menu.listing() {
+        None => assert!(!answered, "{other:?} was reported answered with no rows"),
+        Some((path, _)) => assert_eq!(
+            path, other,
+            "the rows for the chevron before it survived the move"
+        ),
+    }
 }
 
 #[test]

@@ -50,7 +50,7 @@ fn a_right_click_opens_a_menu_now_and_fills_it_from_the_shell() {
     while h.app.menu_pending() {
         h.frame(Vec::new());
         assert!(
-            waited.elapsed() < std::time::Duration::from_secs(20),
+            waited.elapsed() < std::time::Duration::from_secs(60),
             "the builder never delivered"
         );
     }
@@ -132,7 +132,7 @@ fn a_right_click_opens_a_menu_now_and_fills_it_from_the_shell() {
                 break;
             }
             assert!(
-                waited.elapsed() < std::time::Duration::from_secs(20),
+                waited.elapsed() < std::time::Duration::from_secs(60),
                 "the submenu was never filled -- nothing carried the ask to the builder"
             );
         }

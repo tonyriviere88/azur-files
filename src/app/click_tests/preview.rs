@@ -34,16 +34,7 @@ fn open_preview(h: &mut Harness) {
     h.app.panes[0].tab_mut().select_only(at);
     h.app.panes[0].tab_mut().preview.open = true;
     h.time += crate::ui::preview::FOLLOW_DELAY * 2.0;
-    for attempt in 0..400 {
-        h.frame(Vec::new());
-        if !h.app.preview_pending() && attempt > 2 {
-            break;
-        }
-        // Frames are free here; the walk is on a worker thread sharing a machine with
-        // seven other test threads.
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(!h.app.preview_pending(), "the read never came back");
+    until_read(h);
     assert_eq!(
         h.app.panes[0].tab().preview.showing(),
         Some(me.as_path()),
@@ -89,16 +80,28 @@ fn row_named(h: &Harness, name: &str) -> usize {
 
 /// Frames until the panel has nothing left to wait for — at least three, so what landed is drawn.
 fn until_read(h: &mut Harness) {
-    for attempt in 0..400 {
+    wait_for_read(h, 3);
+    assert!(!h.app.preview_pending(), "the read never came back");
+}
+
+/// Frames, at least `at_least` of them, until the panel has nothing left to wait for — or a minute
+/// has gone, which is a hang and not a slow machine.
+///
+/// **A deadline and not a count of frames.** The read is on a worker thread sharing a machine with
+/// every other test thread, and a count is a promise about how fast that machine is: 400 frames of
+/// 2 ms was a second and a bit, and a debug build reading this program's own 30 MB image under a
+/// loaded suite takes longer than that. Callers assert on the outcome.
+fn wait_for_read(h: &mut Harness, at_least: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut frames = 0;
+    while std::time::Instant::now() < deadline {
         h.frame(Vec::new());
-        if !h.app.preview_pending() && attempt > 2 {
+        frames += 1;
+        if !h.app.preview_pending() && frames > at_least {
             break;
         }
-        // Frames are free here; the read is on a worker thread sharing a machine with seven other
-        // test threads.
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(!h.app.preview_pending(), "the read never came back");
 }
 
 /// Select `name` and run the frame its read is asked for in, which is the frame that has to show it
@@ -873,7 +876,8 @@ fn a_double_click_in_the_preview_selects_the_word_under_it() {
     // hoping. The file is read on a worker thread, so the fixed budget was a race that this
     // test won on its own and lost in the suite, where the rest of it has the machine busy.
     let mut body_at = None;
-    for _ in 0..240 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         h.frame(Vec::new());
         body_at = h
             .texts()
@@ -1316,14 +1320,7 @@ fn two_selected_text_files_are_diffed_by_the_compare_button() {
 /// Let the focused pane's preview panel notice the selection and finish reading.
 fn settle_preview(h: &mut Harness) {
     h.time += crate::ui::preview::FOLLOW_DELAY * 2.0;
-    for attempt in 0..400 {
-        h.frame(Vec::new());
-        if !h.app.preview_pending() && attempt > 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(!h.app.preview_pending(), "the read never came back");
+    until_read(h);
     // **The read landing and the read being drawn are different frames.** The loop above stops
     // on the frame the worker's result arrived in, and that frame was already painted from what
     // the panel had before it — so a caller reading `h.texts()` straight afterwards sees the
@@ -1535,13 +1532,7 @@ fn the_preview_panel_follows_the_keyboard() {
 
     // And then it does, on that file, once.
     h.time += crate::ui::preview::FOLLOW_DELAY * 2.0;
-    for attempt in 0..400 {
-        h.frame(Vec::new());
-        if !h.app.preview_pending() && attempt > 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    wait_for_read(&mut h, 3);
     assert_eq!(
         showing(&h).as_deref(),
         Some(me.as_path()),
@@ -1582,13 +1573,7 @@ fn the_preview_panel_follows_the_keyboard() {
     .expect("a build folder holds something that is not a PE image");
     h.app.panes[0].tab_mut().select_only(plain);
     h.time += crate::ui::preview::FOLLOW_DELAY * 2.0;
-    for _ in 0..200 {
-        h.frame(Vec::new());
-        if !h.app.preview_pending() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    wait_for_read(&mut h, 0);
     assert_ne!(
         showing(&h).as_deref(),
         Some(me.as_path()),
@@ -1615,7 +1600,6 @@ fn the_preview_panel_follows_the_keyboard() {
 /// visible on screen as a column that steps down as the eye crosses the row, and this is the
 /// test that would fail.
 #[test]
-#[cfg_attr(ci, ignore = "fails on the GitHub Actions runner, passes on a desktop: waits a fixed budget for a worker thread to read a real binary")]
 fn everything_in_a_dependency_row_sits_on_one_line() {
     let mut h = Harness::new();
     open_preview(&mut h);
@@ -1696,7 +1680,6 @@ fn everything_in_a_dependency_row_sits_on_one_line() {
 /// behind it, and it is the gap in this feature's coverage worth knowing about.
 #[cfg(windows)]
 #[test]
-#[cfg_attr(ci, ignore = "fails on the GitHub Actions runner, passes on a desktop: needs Media Foundation to reject a file through the real video player")]
 fn a_video_the_machine_cannot_play_says_so_in_the_panel() {
     let dir = crate::sandbox::fresh("preview-video");
     let broken = dir.join("broken.mp4");
@@ -1729,8 +1712,10 @@ fn a_video_the_machine_cannot_play_says_so_in_the_panel() {
 
     // The panel takes the player on the frame after the selection settles, and the engine's refusal
     // arrives on one of its own threads some frames later.
+    // A deadline and not a count of frames: the refusal comes from Media Foundation's own thread.
     let mut said = None;
-    for _ in 0..400 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         h.frame(Vec::new());
         if let Some((why, _)) = h.app.panes[0].tab().preview.video() {
             if why.is_some() {
@@ -1813,14 +1798,7 @@ fn a_file_shown_by_a_guess_offers_to_show_it_another_way() {
     h.app.panes[0].tab_mut().select_only(at);
     h.app.panes[0].tab_mut().preview.open = true;
     h.time += crate::ui::preview::FOLLOW_DELAY * 2.0;
-    for attempt in 0..400 {
-        h.frame(Vec::new());
-        if !h.app.preview_pending() && attempt > 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(!h.app.preview_pending(), "the read never came back");
+    until_read(&mut h);
 
     // **Nothing had a view for the name, and the bytes are text**, so that is what the panel shows —
     // which is the case the header's button is for: a view that worked and may still be the wrong one.
@@ -1843,15 +1821,7 @@ fn a_file_shown_by_a_guess_offers_to_show_it_another_way() {
         rect
     };
     let view_as = Id::new(("preview-view-as", pane));
-    let settle = |h: &mut Harness| {
-        for _ in 0..400 {
-            h.frame(Vec::new());
-            if !h.app.preview_pending() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    };
+    let settle = |h: &mut Harness| wait_for_read(h, 0);
 
     // The button in the bar puts the chooser up in place of the text.
     let at = rect_of(&h, view_as, "view-as button in the bar");

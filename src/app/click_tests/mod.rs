@@ -135,9 +135,14 @@ impl Harness {
     /// frames of a test process sharing a machine with seven other test threads is
     /// sometimes not long enough — which showed up as this suite failing one run in
     /// three on an assertion about the *listing* rather than about anything the test
-    /// was for. So it waits for the thing it is waiting for.
+    /// was for. So it waits for the thing it is waiting for — **until a deadline, not a count**: 200
+    /// frames is about half a second, which a tree walk under a loaded runner overruns.
     fn settle(&mut self) {
-        for attempt in 0..200 {
+        let started = std::time::Instant::now();
+        for attempt in 0.. {
+            if started.elapsed() > std::time::Duration::from_secs(60) {
+                break;
+            }
             self.frame(Vec::new());
             // A listing on show **and nothing still coming**: a filter that has started a tree walk
             // keeps the folder's own listing up until the walk lands, so a listing alone is not an

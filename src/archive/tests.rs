@@ -336,10 +336,6 @@ fn a_stored_directory_and_an_inferred_one_are_one_row() {
 /// the [`CACHE`] earns its place.
 #[test]
 fn a_tarball_lists_and_is_read_only_once() {
-    // [`CACHE`] is one static shared by every test in this process, so the count below has to start
-    // from a known place rather than from whatever the test before this one left.
-    forget_all();
-
     let root = work("targz-listing");
     let pkg = root.join("pkg.tar.gz");
     targz_at(
@@ -374,7 +370,9 @@ fn a_tarball_lists_and_is_read_only_once() {
     // Three folders of one archive listed, and **one** archive held: the second and third came out
     // of the index the first read. Without that, each click would inflate the whole file again.
     let deeper = listing_of(&pkg.join("pkg").join("src"));
-    let (archives, entries) = held();
+    // Counted under this test's own folder: [`CACHE`] is one static shared by every test in the
+    // process, and the others are filling it while this one runs.
+    let (archives, entries) = held_under(&root);
     assert_eq!(
         archives, 1,
         "three listings of one tarball must be one read of it"

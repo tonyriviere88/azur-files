@@ -287,7 +287,7 @@ fn a_folder_deleted_off_the_end_of_the_trail_leaves_the_bar() {
     // **Retried**, because something may still hold `deeper` open for a moment — the pane was
     // showing it a few frames ago, and its watch handle and the shell's look at its icon are released
     // on threads of their own. A sharing violation here is the harness, not the code under test.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while let Err(error) = std::fs::remove_dir_all(&gone) {
         assert!(std::time::Instant::now() < deadline, "the folder to delete: {error}");
         h.frame(Vec::new());
@@ -322,7 +322,13 @@ fn a_segment_for_a_deleted_folder_is_not_entered() {
     h.app.panes[0].tab_mut().go_up();
     h.settle();
     assert_eq!(h.tab(0).trail, gone, "the trail has to outlive the move");
-    std::fs::remove_dir(&gone).expect("the folder to delete");
+    // Retried: the folder has just been left, and for a moment something else on the machine — the
+    // listing's own scan, a virus scanner on a runner — may still have it open.
+    let waited = std::time::Instant::now();
+    while let Err(e) = std::fs::remove_dir(&gone) {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the folder to delete: {e:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     // What the watch would do if `root` reported the change, which proves the re-read leaves alone
     // what it cannot see: `kept` is still there.
     h.app.folder_changed(&root);

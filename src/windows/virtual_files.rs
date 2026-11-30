@@ -706,22 +706,19 @@ mod tests {
         }
     }
 
-    /// How many archives have been extracted into the temp root so far.
+    /// Whether anything of this archive has been extracted into the temp root.
     ///
-    /// A count compared before and against after, rather than "is it empty" — the temp root is one
-    /// directory shared by every test in this process, and the tests that *do* extract leave their
-    /// directories in it. Asking whether it is empty is therefore a question about test order, which
-    /// is exactly the kind of assertion that passes alone and fails in the suite.
-    fn extractions() -> usize {
-        std::fs::read_dir(crate::archive::extract::temp_root())
-            .map(|entries| entries.count())
-            .unwrap_or(0)
+    /// Asked of the archive's *own* folder, which is named from its path, size and date, and not of
+    /// the temp root as a whole: that is one directory shared by every test in this process, and the
+    /// tests that *do* extract write into it at the same moment. A count of it is a question about
+    /// scheduling, which passes alone and fails in the suite.
+    fn extracted(pkg: &std::path::Path, entry: &str) -> bool {
+        crate::archive::extract::extraction_dir(&pkg.join(entry)).is_some_and(|dir| dir.exists())
     }
 
     /// The headline claim: a drag offers a name and a size for every file under what was picked up,
     /// and building that offer decompresses nothing.
     #[test]
-    #[cfg_attr(ci, ignore = "fails on the GitHub Actions runner, passes on a desktop: counts entries in the shared extraction folder, which tests running alongside write into")]
     fn the_descriptors_name_every_file_without_extracting_anything() {
         let pkg = a_zip(
             "descriptors",
@@ -733,7 +730,7 @@ mod tests {
         );
         // A file and a folder picked up together, which is what exercises the flattening.
         let picked = vec![pkg.join("readme.txt"), pkg.join("src")];
-        let untouched = extractions();
+        assert!(!extracted(&pkg, "readme.txt"), "the fixture starts with nothing extracted");
         let data: IDataObject = Offered::over(&picked).expect("a virtual data object");
 
         let what = asking(Formats::get().descriptor, -1, TYMED_HGLOBAL.0 as u32);
@@ -758,9 +755,8 @@ mod tests {
         // SAFETY: this test holds the medium where a target normally would; freed exactly once.
         unsafe { ReleaseStgMedium(&mut { medium }) };
 
-        assert_eq!(
-            extractions(),
-            untouched,
+        assert!(
+            !extracted(&pkg, "readme.txt"),
             "the descriptors come out of the archive's index, so nothing should have been written"
         );
     }
@@ -822,10 +818,9 @@ mod tests {
 
     /// A hovering target asks `QueryGetData` many times a second. It must answer from memory.
     #[test]
-    #[cfg_attr(ci, ignore = "fails on the GitHub Actions runner, passes on a desktop: counts the shared extraction folder, which other tests write to at the same time")]
     fn querying_a_format_extracts_nothing() {
         let pkg = a_zip("query", &[("a.txt", "first")]);
-        let untouched = extractions();
+        assert!(!extracted(&pkg, "a.txt"), "the fixture starts with nothing extracted");
         let data: IDataObject = Offered::over(&[pkg.join("a.txt")]).expect("a data object");
         let formats = Formats::get();
 
@@ -852,9 +847,8 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { data.QueryGetData(&wrong_medium) }, DV_E_TYMED);
 
-        assert_eq!(
-            extractions(),
-            untouched,
+        assert!(
+            !extracted(&pkg, "a.txt"),
             "a target merely hovering must not cause an extraction"
         );
     }
@@ -953,14 +947,13 @@ mod tests {
         // A folder and a file picked up together: one flattens to three descriptors and the other
         // to one, and the drag is nonetheless of two things.
         let picked = vec![pkg.join("src"), pkg.join("readme.txt")];
-        let untouched = extractions();
+        assert!(!extracted(&pkg, "readme.txt"), "the fixture starts with nothing extracted");
         let data: IDataObject = Offered::over(&picked).expect("a virtual data object");
 
         let incoming = super::super::Incoming::read(Some(&data));
 
-        assert_eq!(
-            extractions(),
-            untouched,
+        assert!(
+            !extracted(&pkg, "readme.txt"),
             "a drag entering a window must not cause an extraction — this is the several-second \
              stall the descriptors are here to avoid"
         );
@@ -1113,7 +1106,7 @@ mod tests {
         )
         .into();
 
-        let untouched = extractions();
+        assert!(!extracted(&pkg, "a.txt"), "the fixture starts with nothing extracted");
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: a live target and a live data object; the out-parameter is this frame's own, and
         // the callback is the documented one for a completed drop.
@@ -1127,9 +1120,8 @@ mod tests {
         }
         .expect("the drop was refused");
 
-        assert_eq!(
-            extractions(),
-            untouched,
+        assert!(
+            !extracted(&pkg, "a.txt"),
             "the drop callback extracted — which is the freeze, because this runs on the UI thread \
              inside the message pump"
         );

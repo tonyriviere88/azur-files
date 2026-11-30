@@ -45,7 +45,14 @@ fn double_clicking_anywhere_on_a_row_opens_it() {
 
 #[test]
 fn clicking_below_the_rows_clears_the_selection() {
-    let mut h = Harness::new();
+    // A folder of three files, so there *is* empty space below the rows. The repository root the
+    // harness opens by default is as long as its checkout is, which is not the same on every machine
+    // — on the CI runner the click landed on a row.
+    let root = crate::sandbox::fresh("below-the-rows");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(root.join(name), b"x").expect("a file in the sandbox");
+    }
+    let mut h = Harness::opening(vec![root]);
     h.click_at(h.row_center(0, 0));
     assert_eq!(h.tab(0).selected_count, 1);
 
@@ -516,8 +523,10 @@ fn a_row_says_what_it_is_when_the_pointer_rests_on_it() {
 /// that need a real one: no shortcut is not a broken tooltip.
 #[test]
 #[cfg(windows)]
-#[cfg_attr(ci, ignore = "fails on the GitHub Actions runner, passes on a desktop: makes and reads a real .lnk through the shell")]
 fn a_shortcut_row_says_where_it_points_and_what_it_runs() {
+    // Writes and resolves a real `.lnk`, which is the shell's COM: two of those in flight in one
+    // process get one answer between them, and the tests that hold this lock hang waiting for it.
+    let _serialised = crate::shell::serialised();
     let root = crate::sandbox::dir("tip-lnk");
     crate::sandbox::remove(&root);
     std::fs::create_dir_all(&root).expect("sandbox");
@@ -554,8 +563,10 @@ fn a_shortcut_row_says_where_it_points_and_what_it_runs() {
 
     // The target is read on a worker — a `.lnk` means COM, and one pointing at an unreachable
     // share is the classic Explorer hang — so the row asks on the frame it is drawn and the
-    // answer lands a frame or two later. Frames are free here; the wait is for another thread.
-    for _ in 0..400 {
+    // answer lands a frame or two later. Frames are free here; the wait is for another thread, so it
+    // is a deadline and not a count of frames.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         h.frame(vec![Event::PointerMoved(over)]);
         if h.tab(0).links.values().any(|target| target.is_some()) {
             break;
@@ -802,13 +813,18 @@ fn a_row_found_by_typing_is_not_left_on_the_edge() {
 /// See `ui::filelist::keywords` for why: the column is a quarter of every row, and a listing where a
 /// quarter of each row opened a text field would be one where selecting a file was a matter of aim.
 #[test]
-#[cfg_attr(ci, ignore = "fails on the GitHub Actions runner, passes on a desktop: times a pointer resting on a cell before a click edits it")]
 fn a_keywords_cell_edits_only_once_the_pointer_has_rested_on_it() {
-    let mut h = Harness::new();
+    // Its own folder, of plain files: a row with no file ID has nowhere to keep keywords and never
+    // arms, and which rows of a checkout have one is the runner's volume's business.
+    let root = crate::sandbox::fresh("keywords-cell");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(root.join(name), b"x").expect("a file in the sandbox");
+    }
+    let mut h = Harness::opening(vec![root]);
     let keywords = crate::fs::Column::Keywords.index();
     assert!(
         h.tab(0).widths[keywords] > 0.0,
-        "the repository is on NTFS, so its listing has the column"
+        "the sandbox is on NTFS, so its listing has the column"
     );
     let header = Id::new(("th", h.app.panes[0].id, keywords));
     let pane = h.pane_rect(0);
@@ -887,7 +903,13 @@ const GRIP_HALF: f32 = crate::ui::filelist::GRIP - 2.0;
 #[test]
 fn a_drag_on_a_grip_resizes_rather_than_moving_the_next_column() {
     use crate::fs::Column;
-    let mut h = Harness::new();
+    // Its own folder: the widths are fitted to what a listing holds, and a checkout whose names
+    // and sizes differ from this machine's leaves Size a different amount of room to grow into.
+    let root = crate::sandbox::fresh("grip-drag");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(root.join(name), b"x").expect("a file in the sandbox");
+    }
+    let mut h = Harness::opening(vec![root]);
     let (_, size_right) = header_span(&mut h, Column::Size).expect("a Size header");
     let before = h.tab(0).widths[Column::Size.index()];
     // Just past Size's right edge: over Type's header, and inside Size's grip.

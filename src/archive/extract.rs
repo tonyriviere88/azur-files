@@ -464,6 +464,17 @@ fn destination(inside: &Inside) -> Result<PathBuf, String> {
     Ok(temp_root().join(format!("{stem}-{:016x}", hasher.finish())))
 }
 
+/// Where extracting `path` — a path inside an archive — would put it, whether or not anything has.
+///
+/// For the tests that claim *nothing was extracted*: the folder is named from the archive's own path,
+/// size and date, so one test's archive has a folder no other test can write into. Counting what is
+/// in [`temp_root`] instead asks about every test running alongside, which is a question about
+/// scheduling.
+#[cfg(test)]
+pub fn extraction_dir(path: &Path) -> Option<PathBuf> {
+    destination(&super::split(path)?).ok()
+}
+
 /// Which entries a path names: one file, or a folder and everything under it.
 fn wanted_from(inside: &Inside, index: &Index, root: &Path) -> Result<Vec<Wanted>, String> {
     let within = inside.within.as_str();

@@ -1119,7 +1119,8 @@ mod tests {
         let wanted = folders.len();
         sizes.request(gen, folders);
         let mut out = Vec::new();
-        for _ in 0..20_000 {
+        let waited = std::time::Instant::now();
+        while waited.elapsed() < std::time::Duration::from_secs(60) {
             // The service is told on every "frame" that this generation is still wanted, which is
             // what `App::collect_sizes` does — and without it nothing would be counted at all.
             sizes.only(&[gen]);

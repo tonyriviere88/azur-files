@@ -303,7 +303,7 @@ pub(crate) fn log(
                     state.grab = if again { Grab::Word } else { Grab::Char };
                     state.last_press = Some((now, from));
                 }
-                let to = ui.input(|i| i.pointer.latest_pos()).map_or(from, |at| at);
+                let to = ui.input(|i| i.pointer.latest_pos()).unwrap_or(from);
                 let (mut a, mut b) = (spot(from), spot(to));
                 if state.grab == Grab::Word {
                     // Both ends out to their own word's edges, in whichever direction the drag is

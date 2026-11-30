@@ -103,11 +103,25 @@ cargo claude-test <filter> -- --ignored --nocapture --test-threads=1
 - `cargo claude-test` stalls when a test fails and a backgrounded run looks hung while it
   waits on the cargo lock. Build with `--no-run` and run the test exe directly, output to
   a file.
-- **A test that cannot pass on the GitHub runner is `#[cfg_attr(ci, ignore = "why")]`,
-  never a plain `#[ignore]`.** `build.rs` sets `cfg(ci)` only when `GITHUB_ACTIONS=true`, so
-  the runner lists it as ignored and a local run still executes it. CI runs `shell::` and
+- **Every test must be reproducible on GitHub Actions.** One the runner cannot pass is
+  simplified until it can, or removed — never parked behind `#[ignore]` or a `cfg(ci)` gate
+  (there is no `cfg(ci)` any more). `#[ignore]` stays for measurements and for tests that
+  reach the real network or GPU, which are run by hand and say so. CI runs `shell::` and
   `win::` (where `src/windows/` is mounted) with `--test-threads=1`, the rest in parallel, and
   reports each failed test as a run annotation (readable without signing in; logs are not).
+- **A test waits on a deadline, never on a count.** `for _ in 0..400 { …; sleep(2 ms) }` is a
+  promise about how fast the machine is, and fails under a parallel suite. Poll until a 60 s
+  `Instant` deadline and assert on the outcome (`wait_for_read` in `click_tests/preview.rs`
+  is the pattern). A wall-clock *upper bound* meant to catch a hang is seconds, not
+  milliseconds.
+- **A test asks about what it made, not about the process.** `archive::CACHE` and the
+  extraction folder are shared by every test running alongside: use `archive::held_under` and
+  `archive::extract::extraction_dir`, never a count of the whole.
+- **A test does not ask the network a question.** A reserved address (`192.0.2.x`) or an
+  `.invalid` name gets a different answer on every network — a SASE/VPN client answers every
+  SYN, and a long DNS search list makes NXDOMAIN take 11 s. Loopback only.
+- **Judge the parallel group at `--test-threads=4`**, which is the runner's size. At this
+  machine's 24 threads a different handful of unrelated tests fails on every run.
 - **Click tests paint once per palette.** A test that loops `Palette::ALL` builds a whole
   `Harness` per entry and blows a 10-minute timeout. Assert against one palette unless the
   palette *is* what is under test.

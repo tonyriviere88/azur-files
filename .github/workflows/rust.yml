@@ -10,9 +10,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# A test that passes on a desktop and cannot pass here is `#[cfg_attr(ci, ignore = "why")]`.
-# `build.rs` sets `cfg(ci)` when it sees `GITHUB_ACTIONS`, which the runner sets by itself, so such
-# a test is listed below as ignored, with its reason, and still runs in a local `cargo test`.
+# Every test has to pass here: one that cannot is simplified or removed, not ignored.
 #
 # The tests run in two steps because two threads asking the shell for an icon, a thumbnail or a
 # file operation get one answer between them. Everything that reaches the shell — `shell::`, and

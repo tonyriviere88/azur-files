@@ -510,14 +510,23 @@ fn index(file: &Path, format: Format) -> (Arc<Index>, bool) {
     (index, true)
 }
 
-/// Empty the cache. For the tests, which share one process and therefore one [`CACHE`]: a test
-/// asserting that an archive was read once cannot do so against a cache the test before it left
-/// entries in.
+/// What the cache holds of the archives *inside* `dir`: archives, and entries across them.
+///
+/// For the tests, which share one process and therefore one [`CACHE`] that other tests, running at
+/// the same time, are filling with archives of their own. A test asserting that an archive was
+/// read once asks about the folder it made, not about the whole process — emptying the cache
+/// instead only moved the race, since another test can put an archive back a moment later.
 #[cfg(test)]
-fn forget_all() {
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.clear();
-    }
+fn held_under(dir: &Path) -> (usize, usize) {
+    CACHE
+        .lock()
+        .map(|cache| {
+            let ours = cache.iter().filter(|(key, _)| key.file.starts_with(dir));
+            ours.fold((0, 0), |(archives, entries), (_, index)| {
+                (archives + 1, entries + index.items.len())
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// The archive's identity, or `None` if it is not a readable file.
