@@ -86,6 +86,13 @@ pub(super) fn show(
             if fresh {
                 pattern.request_focus();
             }
+            // `Ctrl+G` types `{guid}` where the caret is, like the chip beneath but without leaving
+            // the keyboard.
+            if pattern.has_focus()
+                && line.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G))
+            {
+                insert_at_caret(line.ctx(), pattern.id, &mut rule.pattern, "{guid}");
+            }
             line.label(caption(t, "Start"));
             line.add_sized(
                 vec2(72.0, FIELD),
@@ -309,6 +316,29 @@ fn field(ui: &mut Ui, text: &mut String, placeholder: &str, width: f32) -> egui:
             .size(Size::Small)
             .width(width),
     )
+}
+
+/// Put `token` into `text` at the caret of the field `id` (over the selection, if there is one),
+/// and leave the caret after it. With no caret to ask, it goes on the end.
+fn insert_at_caret(ctx: &egui::Context, id: egui::Id, text: &mut String, token: &str) {
+    use egui::text::{CCursor, CCursorRange};
+
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let total = text.chars().count();
+    let (from, to) = match state.cursor.char_range() {
+        Some(r) => {
+            let (a, b) = (r.primary.index.0.min(total), r.secondary.index.0.min(total));
+            (a.min(b), a.max(b))
+        }
+        None => (total, total),
+    };
+    let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let (start, end) = (byte(from), byte(to));
+    text.replace_range(start..end, token);
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(from + token.chars().count()))));
+    state.store(ctx, id);
 }
 
 fn caption(t: &Theme, text: &str) -> egui::RichText {
