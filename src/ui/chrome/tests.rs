@@ -190,3 +190,99 @@ fn the_tabs_start_past_the_update_badge() {
     let plan = plan_strips(&mut shown, bar, badge);
     assert_eq!(plan.in_bar[0].1.left(), left, "over the panel, the badge is in nobody's way");
 }
+
+/// Two panes side by side, the first holding three tabs and the second two, with a slot in the bar
+/// for each: tabs 100 wide and 4 apart, from the left edge of their pane.
+fn strips() -> (Vec<Pane>, Vec<Slot>) {
+    use crate::pane::Tab;
+    let mut panes = Vec::new();
+    let mut slots = Vec::new();
+    for (id, names, left) in [(1u32, &["a", "b", "c"][..], 0.0), (2, &["d", "e"][..], 500.0)] {
+        let mut pane = Pane::new(id, Tab::new(names[0]));
+        for name in &names[1..] {
+            pane.tabs.push(Tab::new(*name));
+        }
+        pane.rect = Rect::from_min_max(pos2(left, 40.0), pos2(left + 480.0, 400.0));
+        for tab in 0..names.len() {
+            let x = left + tab as f32 * 104.0;
+            slots.push(Slot {
+                pane: id,
+                tab,
+                rect: Rect::from_min_size(pos2(x, 0.0), vec2(100.0, 28.0)),
+            });
+        }
+        panes.push(pane);
+    }
+    (panes, slots)
+}
+
+fn carrying(panes: &[Pane], picked: &[(usize, usize)]) -> TabDrag {
+    TabDrag {
+        pane: panes[picked[0].0].id,
+        tab: picked[0].1,
+        grab_dx: 0.0,
+        title: String::new(),
+        tabs: picked.iter().map(|(pane, tab)| panes[*pane].tabs[*tab].uid).collect(),
+        live: true,
+    }
+}
+
+/// Tabs that sit side by side and are put back beside themselves go nowhere, and anywhere else in
+/// the strip is a move.
+#[test]
+fn several_tabs_let_go_beside_themselves_in_their_strip_are_a_no_op() {
+    let (panes, slots) = strips();
+    let drag = carrying(&panes, &[(0, 0), (0, 1)]);
+    let at = |x: f32| pos2(x, 14.0);
+    assert_eq!(drop_target(at(10.0), &slots, &panes, &drag), Drop::Nowhere, "in front of them");
+    assert_eq!(drop_target(at(100.0), &slots, &panes, &drag), Drop::Nowhere, "between them");
+    assert_eq!(drop_target(at(200.0), &slots, &panes, &drag), Drop::Nowhere, "right behind them");
+    assert_eq!(
+        drop_target(at(300.0), &slots, &panes, &drag),
+        Drop::Strip { pane: 1, index: 3 },
+        "past the tab that is not carried"
+    );
+    assert_eq!(
+        drop_target(at(520.0), &slots, &panes, &drag),
+        Drop::Strip { pane: 2, index: 0 },
+        "into the other strip"
+    );
+}
+
+/// A pick with a gap in it is not "beside itself": letting go anywhere in its own strip gathers it.
+#[test]
+fn tabs_picked_with_a_gap_between_them_are_gathered_by_a_drop_in_their_strip() {
+    let (panes, slots) = strips();
+    let drag = carrying(&panes, &[(0, 0), (0, 2)]);
+    assert_eq!(
+        drop_target(pos2(120.0, 14.0), &slots, &panes, &drag),
+        Drop::Strip { pane: 1, index: 1 }
+    );
+    // And tabs from two panes are never "already there" in either of them.
+    let drag = carrying(&panes, &[(0, 0), (1, 0)]);
+    assert_eq!(
+        drop_target(pos2(10.0, 14.0), &slots, &panes, &drag),
+        Drop::Strip { pane: 1, index: 0 }
+    );
+}
+
+/// What a pane takes of a drag that holds some of its tabs, some of another pane's, or all of its own.
+#[test]
+fn a_pane_refuses_only_what_would_leave_it_with_nothing_or_change_nothing() {
+    let (panes, _) = strips();
+    let split = Zone::Split(crate::pane::Side::Right);
+
+    // Every tab of the first pane: moving into it changes nothing, and splitting it leaves it empty.
+    let own = carrying(&panes, &[(0, 0), (0, 1), (0, 2)]);
+    assert!(!accepts(&panes[0], &own, Zone::Into));
+    assert!(!accepts(&panes[0], &own, split));
+    assert!(accepts(&panes[1], &own, Zone::Into), "a pane holding none takes anything");
+    assert!(accepts(&panes[1], &own, split));
+
+    // Some of the first pane's and one of the second's: the first still gains a tab by `Into`
+    // only if it did not hold them all, and may be split because it keeps one.
+    let mixed = carrying(&panes, &[(0, 0), (0, 1), (1, 0)]);
+    assert!(accepts(&panes[0], &mixed, Zone::Into), "the other pane's tab comes into it");
+    assert!(accepts(&panes[0], &mixed, split), "it keeps c");
+    assert!(accepts(&panes[1], &mixed, split), "it keeps e");
+}

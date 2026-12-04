@@ -94,6 +94,7 @@ mod devtools;
 mod dock;
 mod fs;
 mod git;
+mod handover;
 mod hardlinks;
 mod history;
 mod icons;
@@ -189,6 +190,28 @@ fn main() -> eframe::Result {
     shell::dnd::sweep();
 
     let config = Config::load();
+    // `--handover=<file>`: tabs another window let go of outside every window, and this one is the
+    // window made for them. The one flag besides `--open=` that a shipped build reads, because a
+    // drag that leaves the window starts this program with it: the file holds the tabs, the trail
+    // behind each, and the panes they were in. See [`handover`].
+    let handed = std::env::args()
+        .skip(1)
+        .find_map(|arg| {
+            arg.strip_prefix("--handover=")
+                .and_then(|path| handover::from_file(std::path::Path::new(path)))
+        });
+    let config = match &handed {
+        Some(handed) => {
+            let mut config = handed.config_with(config);
+            // Where the pointer let go, as a restored window: a maximised one has no place of its own.
+            if let Some([x, y]) = handed.at {
+                config.position = Some([x as f32, y as f32]);
+                config.maximized = false;
+            }
+            config
+        }
+        None => config,
+    };
     // Every other word on the command line is a developer flag, and only a `devtools` build reads
     // them: see `devtools`.
     #[cfg(any(test, feature = "devtools"))]
@@ -286,7 +309,10 @@ fn main() -> eframe::Result {
                     let side = devtools.side();
                     #[cfg(not(any(test, feature = "devtools")))]
                     let side = pane::Side::Right;
-                    let app = App::opening(&cc.egui_ctx, config, open, side);
+                    let mut app = App::opening(&cc.egui_ctx, config, open, side);
+                    if let Some(handed) = &handed {
+                        app.adopt_trails(handed);
+                    }
                     #[cfg(any(test, feature = "devtools"))]
                     let app = devtools.configure(app);
                     app
@@ -452,7 +478,10 @@ impl eframe::App for Window {
         if !self.owned {
             // eframe is the only thing that knows the window handle, and only once the
             // platform has actually made a window.
-            self.app.set_owner(shell::Owner::from_handle(frame));
+            let owner = shell::Owner::from_handle(frame);
+            #[cfg(windows)]
+            handover::sys::mark(owner.0, ui.ctx());
+            self.app.set_owner(owner);
             self.owned = true;
             // And the only thing that knows the graphics device. A device is *lost* when the
             // driver resets, when a hybrid machine switches GPU, or when the machine sleeps and

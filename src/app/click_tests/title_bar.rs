@@ -39,6 +39,47 @@ fn the_window_buttons_are_reachable() {
     }
 }
 
+/// **Ctrl+click picks a tab and does nothing else; a plain click lets the picks go.**
+///
+/// Through the strip, since the strip is where the modifier is read: the unit tests drive the actions
+/// and would pass against a tab that never sent one.
+#[test]
+fn ctrl_click_on_a_tab_picks_it_without_switching_and_a_plain_click_clears() {
+    let mut h = Harness::new();
+    h.app.panes[0]
+        .tabs
+        .push(Tab::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")));
+    h.settle();
+
+    let pane = h.app.panes[0].id;
+    let strip_y = crate::ui::chrome::HEIGHT * 0.5;
+    let on = |h: &mut Harness, index: usize| {
+        (0..800)
+            .step_by(2)
+            .map(|dx| pos2(dx as f32, strip_y))
+            .find(|at| h.hovers(Id::new(("tab", pane, index)), *at))
+            .expect("the tab is not reachable")
+    };
+    let (first, second) = (on(&mut h, 0), on(&mut h, 1));
+    let picked = h.app.panes[0].tabs[1].uid;
+
+    let done = h.click_with(second, PointerButton::Primary, Modifiers::COMMAND);
+    assert!(done.contains(&"TogglePick"), "got {done:?}");
+    assert!(!done.contains(&"ActivateTab"), "picking is not switching, got {done:?}");
+    assert_eq!(h.app.picked, [picked]);
+    assert_eq!(h.app.panes[0].active, 0);
+
+    let done = h.click_with(second, PointerButton::Primary, Modifiers::COMMAND);
+    assert!(done.contains(&"TogglePick"));
+    assert!(h.app.picked.is_empty(), "the same click again lets it go");
+
+    h.click_with(second, PointerButton::Primary, Modifiers::COMMAND);
+    assert_eq!(h.app.picked, [picked]);
+    let done = h.click_at(first);
+    assert!(done.contains(&"ActivateTab"), "got {done:?}");
+    assert!(h.app.picked.is_empty(), "a plain click puts the picks away");
+}
+
 #[test]
 fn a_tab_and_its_close_button_are_clickable() {
     let mut h = Harness::new();

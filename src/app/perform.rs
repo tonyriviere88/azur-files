@@ -80,7 +80,20 @@ impl App {
                 }
             }
 
+            Action::TogglePick { pane, tab } => {
+                let uid = self.pane_ref(pane).and_then(|p| p.tabs.get(tab)).map(|t| t.uid);
+                if let Some(uid) = uid {
+                    if let Some(at) = self.picked.iter().position(|u| *u == uid) {
+                        self.picked.remove(at);
+                    } else {
+                        self.picked.push(uid);
+                    }
+                    self.focused = pane;
+                }
+            }
+
             Action::ActivateTab { pane, tab } => {
+                self.picked.clear();
                 if let Some(p) = self.pane_mut(pane) {
                     if tab < p.tabs.len() {
                         p.show_tab(tab);
@@ -137,19 +150,58 @@ impl App {
             }
 
             Action::BeginTabDrag { pane, tab, grab_dx } => {
-                let title = self
+                let grabbed = self
                     .pane_ref(pane)
                     .and_then(|p| p.tabs.get(tab))
-                    .map(|t| t.title.clone());
-                if let Some(title) = title {
+                    .map(|t| (t.uid, t.title.clone()));
+                if let Some((uid, title)) = grabbed {
+                    let tabs = self.carried_by(uid);
+                    // The ghost says how many ride along with the one under the pointer.
+                    let title = match tabs.len() {
+                        0 | 1 => title,
+                        n => format!("{title} (+{})", n - 1),
+                    };
                     self.drag = Some(TabDrag {
                         pane,
                         tab,
                         grab_dx,
                         title,
+                        tabs,
                         live: false,
                     });
                 }
+            }
+
+            Action::MoveTabs { uids, to, index } => self.move_tabs(&uids, to, index),
+
+            Action::AdoptTabs { tabs, to } => {
+                self.adopt_tabs(*tabs, to);
+                // The window the tabs were let go over is the one they are in now.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+
+            Action::SplitTabs {
+                uids,
+                target,
+                side,
+            } => {
+                let mut tabs = self.take_tabs(&uids, None).into_iter();
+                let Some(first) = tabs.next() else {
+                    return;
+                };
+                let id = self.spawn_pane(first);
+                if let Some(pane) = self.pane_mut(id) {
+                    for tab in tabs {
+                        pane.tabs.push(tab);
+                    }
+                }
+                if !self.layout.split(target, side, id) {
+                    // The target vanished between the drop and now, as for one tab.
+                    let anchor = self.focused;
+                    self.layout.split(anchor, Side::Right, id);
+                }
+                self.focused = id;
+                self.config_dirty = true;
             }
 
             Action::MoveTab {

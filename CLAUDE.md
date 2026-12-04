@@ -46,7 +46,8 @@ cargo claude-devtools  # -> target/claude/devtools/azur-files.exe: release + dev
 copies to `D:\Programs` (or `$AZUR_DEPLOY_DIR`); it can replace a copy that is running.
 
 **The release build has no developer flags, and that is the user's rule.** Everything on the
-command line but `--open=`, the `YAFE_PROFILE` / `YAFE_UPDATE_AS` hooks, and every counter or
+command line but `--open=` and `--handover=<file>` (not a developer flag: it is how a tab dragged out of
+every window starts the new one — see [`handover.rs`](src/handover.rs)), the `YAFE_PROFILE` / `YAFE_UPDATE_AS` hooks, and every counter or
 wait that only a capture or `--trace` reads sit behind `#[cfg(any(test, feature = "devtools"))]`
 ([`devtools.rs`](src/devtools.rs), [`app/capture.rs`](src/app/capture.rs),
 [`inflight.rs`](src/inflight.rs)). A capture or a measurement is taken with
@@ -145,6 +146,7 @@ where the gesture is broken. Drive the real build with `SendInput` for those.
 | [`loader.rs`](src/loader.rs) | scans on worker threads, LRU cache in front |
 | [`pane/`](src/pane/) | tabs: where they point, sort, filter, selection, history |
 | [`dock/`](src/dock/) | the binary tree that arranges panes |
+| [`handover.rs`](src/handover.rs), [`app/between.rs`](src/app/between.rs) | tabs between windows: what travels (paths and trails, not listings), `WM_COPYDATA` between processes, a new process for a drop on the desktop. The last window to close writes the saved tabs (`App::save_settings`) |
 | [`ui/`](src/ui/) | painting, at explicit rects |
 | [`app/`](src/app/) | state, keyboard, and the single place anything changes |
 | [`shell/`](src/shell/) | the parts that *are* the shell: icons, thumbnails, clipboard, `IFileOperation`, `IContextMenu` content, OLE drag and drop |
@@ -287,7 +289,7 @@ The window is `../azur-egui-theme` throughout, with the dense-window preset appl
 - Test/diagnostic env vars: `YAFE_PROFILE` (settings dir), `YAFE_WALK`, `YAFE_THUMBS`,
   `YAFE_FLATTEN_ROOT`, `YAFE_NO_FLUSH`, `YAFE_PROBE`, `YAFE_PROBE_TYPED`.
 - The CLI exists largely so that things behind a click can be captured or driven, and all of
-  it but `--open=` needs a devtools build:
+  it but `--open=` and `--handover=` needs a devtools build:
   `--open=` (repeatable, one pane each), `--reveal=`, `--filter=`, `--lens=git|images`,
   `--size=WxH`, `--theme=<name>`, `--shot=<file>`, `--menu`, `--rename`, `--preview`,
   `--deps=<module>`, `--compare`, `--console[=a;b;c]`, `--flat[=list|tree]`, `--tiles`,

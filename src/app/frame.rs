@@ -253,6 +253,7 @@ impl App {
                 current: self.updater.current(),
             },
             &self.drag,
+            &self.picked,
             &mut self.icons,
             &mut self.actions,
         );
@@ -268,7 +269,11 @@ impl App {
 
         // Resolved after the panes, so the rects the pointer is tested against are the
         // ones drawn this frame rather than last frame's.
-        if self.drag.is_some() {
+        //
+        // After the other windows have been heard from and this one's own drag has been asked
+        // whether it is still inside: a drag that has left is the desktop's, not this resolver's.
+        let own_drag = self.between_windows(ui, &theme);
+        if own_drag && self.drag.is_some() {
             let slots = std::mem::take(&mut self.tab_slots);
             let mut drag = self.drag.take();
             chrome::resolve_drag(ui, &theme, &self.panes, &slots, &mut drag, &mut self.actions);
@@ -454,8 +459,15 @@ impl App {
     ///
     /// The settings are written *first*, so the new process reads this window's tabs rather than
     /// the ones it was opened with; the exit save that follows then has nothing left to write.
+    ///
+    /// With another window open the saved tabs are *its* — see [`Self::save_settings`] — so the new
+    /// build is handed this window's tabs directly instead of reading them from the file.
     fn restart_into(&mut self, ctx: &egui::Context, exe: &std::path::Path) {
         self.save_settings();
+        if self.relaunch_with_tabs(exe) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         match crate::update::relaunch(exe) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(why) => self.report(why),
@@ -705,6 +717,7 @@ impl App {
                     &self.panes[index],
                     focused,
                     &self.drag,
+                    &self.picked,
                     &mut self.icons,
                     &mut self.actions,
                 );

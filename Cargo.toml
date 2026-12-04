@@ -13,7 +13,8 @@ publish = false
 # `YAFE_PROFILE` / `YAFE_UPDATE_AS` hooks: how the screenshots are taken and how memory and frame
 # time are measured. Off by default, so a release build carries none of them — no hidden feature
 # behind a word on the command line, and no bytes spent on the tools that check the program rather
-# than on the program. `--open=` is the one flag a shipped build reads.
+# than on the program. `--open=` and `--handover=` are the flags a shipped build reads: the second is
+# how a drag of tabs out of every window starts the window that receives them, and is no tool.
 #
 # Tests have all of it regardless (`cfg(test)`); this is for a *window* that has it:
 #

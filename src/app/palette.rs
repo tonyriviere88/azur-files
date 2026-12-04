@@ -294,6 +294,10 @@ pub(crate) fn listed(action: &Action) -> bool {
         | Action::BeginTabDrag { .. }
         | Action::MoveTab { .. }
         | Action::SplitTab { .. }
+        | Action::TogglePick { .. }
+        | Action::MoveTabs { .. }
+        | Action::SplitTabs { .. }
+        | Action::AdoptTabs { .. }
         | Action::DragOut { .. }
         | Action::DropHere { .. }
         | Action::MakeLinks { .. }

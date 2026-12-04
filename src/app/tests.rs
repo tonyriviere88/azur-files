@@ -223,6 +223,368 @@ fn a_tab_dragged_to_another_pane_changes_hands() {
     assert_eq!(app.focused, right, "the tab you moved is the one you wanted");
 }
 
+/// Pane `index` with `extra` more tabs after the one it opened with, and each tab's uid.
+fn with_tabs(app: &mut App, index: usize, extra: &[&str]) -> Vec<u64> {
+    for path in extra {
+        app.panes[index].tabs.push(Tab::new(PathBuf::from(path)));
+    }
+    app.panes[index].tabs.iter().map(|t| t.uid).collect()
+}
+
+#[test]
+fn ctrl_clicked_tabs_are_carried_together_in_window_order() {
+    let (mut app, ctx) = app(&["/left", "/right"]);
+    let (left, right) = (app.panes[0].id, app.panes[1].id);
+    let l = with_tabs(&mut app, 0, &["/l1", "/l2"]);
+    let r = with_tabs(&mut app, 1, &["/r1"]);
+
+    // Picked out of order, and across panes.
+    app.perform(&ctx, Action::TogglePick { pane: right, tab: 1 });
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 2 });
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 0 });
+    assert!(app.drag.is_none());
+
+    app.perform(&ctx, Action::BeginTabDrag { pane: left, tab: 2, grab_dx: 4.0 });
+    let drag = app.drag.as_ref().expect("a drag began");
+    assert_eq!(
+        drag.tabs,
+        [l[0], l[2], r[1]],
+        "layout order, whatever order they were picked in"
+    );
+    assert!(drag.title.ends_with("(+2)"), "the ghost counts the others: {}", drag.title);
+}
+
+#[test]
+fn dragging_a_tab_that_is_not_picked_carries_only_it_and_drops_the_picks() {
+    let (mut app, ctx) = app(&["/left"]);
+    let left = app.panes[0].id;
+    let l = with_tabs(&mut app, 0, &["/l1", "/l2"]);
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 0 });
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 1 });
+    app.perform(&ctx, Action::BeginTabDrag { pane: left, tab: 2, grab_dx: 0.0 });
+    assert_eq!(app.drag.as_ref().map(|d| d.tabs.clone()), Some(vec![l[2]]));
+    assert!(app.picked.is_empty());
+}
+
+#[test]
+fn ctrl_click_toggles_and_a_plain_click_clears() {
+    let (mut app, ctx) = app(&["/left"]);
+    let left = app.panes[0].id;
+    let l = with_tabs(&mut app, 0, &["/l1"]);
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 1 });
+    assert_eq!(app.picked, [l[1]]);
+    assert_eq!(app.panes[0].active, 0, "picking does not switch to the tab");
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 1 });
+    assert!(app.picked.is_empty(), "picking it again lets it go");
+    app.perform(&ctx, Action::TogglePick { pane: left, tab: 1 });
+    app.perform(&ctx, Action::ActivateTab { pane: left, tab: 0 });
+    assert!(app.picked.is_empty());
+}
+
+#[test]
+fn several_tabs_move_into_a_strip_together_and_in_order() {
+    let (mut app, ctx) = app(&["/a", "/b"]);
+    let (a, b) = (app.panes[0].id, app.panes[1].id);
+    let a_tabs = with_tabs(&mut app, 0, &["/a1", "/a2"]);
+    let b_tabs = with_tabs(&mut app, 1, &["/b1"]);
+
+    // a0 and a2 go between b0 and b1; a1 stays behind.
+    app.perform(
+        &ctx,
+        Action::MoveTabs {
+            uids: vec![a_tabs[0], a_tabs[2]],
+            to: b,
+            index: 1,
+        },
+    );
+    assert_eq!(titles(&app, a), ["a1"]);
+    assert_eq!(titles(&app, b), ["b", "a", "a2", "b1"]);
+    assert_eq!(app.panes[1].tabs[0].uid, b_tabs[0]);
+    assert_eq!(app.focused, b);
+}
+
+#[test]
+fn several_tabs_reorder_inside_their_own_strip() {
+    let (mut app, ctx) = app(&["/a"]);
+    let a = app.panes[0].id;
+    let t = with_tabs(&mut app, 0, &["/a1", "/a2", "/a3"]);
+
+    // The first and the third, to a caret between a2 and a3 — measured with both still in place.
+    app.perform(&ctx, Action::MoveTabs { uids: vec![t[0], t[2]], to: a, index: 3 });
+    assert_eq!(titles(&app, a), ["a1", "a", "a2", "a3"]);
+    assert_eq!(app.panes.len(), 1, "the strip being dropped into is never emptied away");
+}
+
+#[test]
+fn several_tabs_split_into_one_new_pane() {
+    let (mut app, ctx) = app(&["/a", "/b"]);
+    let (a, b) = (app.panes[0].id, app.panes[1].id);
+    let a_tabs = with_tabs(&mut app, 0, &["/a1"]);
+    let b_tabs = with_tabs(&mut app, 1, &["/b1"]);
+
+    app.perform(
+        &ctx,
+        Action::SplitTabs {
+            uids: vec![a_tabs[1], b_tabs[0]],
+            target: a,
+            side: Side::Right,
+        },
+    );
+    assert_eq!(app.panes.len(), 3);
+    let fresh = app.focused;
+    assert_eq!(titles(&app, fresh), ["a1", "b"]);
+    assert_eq!(titles(&app, a), ["a"]);
+    assert_eq!(titles(&app, b), ["b1"]);
+}
+
+#[test]
+fn carrying_every_tab_of_a_pane_away_collapses_it() {
+    let (mut app, ctx) = app(&["/a", "/b"]);
+    let b = app.panes[1].id;
+    let a_tabs = with_tabs(&mut app, 0, &["/a1"]);
+    app.perform(&ctx, Action::MoveTabs { uids: a_tabs, to: b, index: usize::MAX });
+    assert_eq!(app.panes.len(), 1);
+    assert_eq!(tree(&app), [b]);
+    assert_eq!(titles(&app, b), ["b", "a", "a1"]);
+}
+
+#[test]
+fn a_handover_keeps_the_panes_the_tabs_were_in_and_only_those() {
+    let (mut app, _ctx) = app(&["/a", "/b", "/c"]);
+    let a = with_tabs(&mut app, 0, &["/a1"]);
+    let c = with_tabs(&mut app, 2, &["/c1"]);
+    // The second tab of the first pane is in front, and the history of the third's carries a trail.
+    app.panes[0].active = 1;
+    app.panes[2].tabs[1].navigate(PathBuf::from("/c1/deeper"));
+
+    let (handover, sent) = app
+        .handover_of(&[a[1], c[0], c[1]])
+        .expect("there are tabs to carry");
+    assert_eq!(sent, [a[1], c[0], c[1]], "in layout order");
+    assert_eq!(handover.panes.len(), 2, "the middle pane carries nothing and is not there");
+    assert_eq!(handover.panes[0].tabs.len(), 1);
+    assert_eq!(handover.panes[0].active, 0);
+    assert_eq!(handover.panes[1].tabs.len(), 2);
+    let tree = handover.layout.as_deref().expect("two panes are an arrangement");
+    assert!(crate::dock::Node::decode(tree, &[10, 11]).is_some(), "a tree over exactly two panes: {tree}");
+    assert_eq!(handover.panes[1].tabs[1].path(), PathBuf::from("/c1/deeper"));
+    assert_eq!(
+        handover.panes[1].tabs[1].history.len(),
+        2,
+        "the trail behind the tab comes with it"
+    );
+}
+
+#[test]
+fn a_folder_diff_does_not_leave_the_window() {
+    let (mut app, _ctx) = app(&["/a"]);
+    let t = with_tabs(&mut app, 0, &["/a1"]);
+    app.panes[0].tabs[1].diff = Some(crate::diff::Side::default());
+    let (handover, sent) = app.handover_of(&t).expect("the plain tab still goes");
+    assert_eq!(sent, [t[0]]);
+    assert_eq!(handover.tabs(), 1);
+    assert!(app.handover_of(&[t[1]]).is_none(), "nothing but a diff is nothing");
+}
+
+#[test]
+fn tabs_handed_over_land_where_they_were_let_go() {
+    use crate::handover::{Handover, Pane as HPane, Tab as HTab};
+    use crate::ui::chrome::Drop;
+
+    let handed = || Handover {
+        panes: vec![
+            HPane {
+                tabs: vec![HTab {
+                    history: vec![PathBuf::from("/x"), PathBuf::from("/x/y")],
+                    at: 1,
+                }],
+                active: 0,
+            },
+            HPane {
+                tabs: vec![HTab { history: vec![PathBuf::from("/z")], at: 0 }],
+                active: 0,
+            },
+        ],
+        layout: Some("h0.5(0,1)".to_owned()),
+        focus: 0,
+        at: None,
+    };
+
+    let (mut app, _ctx) = app(&["/a", "/b"]);
+    let (a, b) = (app.panes[0].id, app.panes[1].id);
+
+    // Into a strip, at a position: the panes the other window had do not come with them.
+    app.adopt_tabs(handed(), Drop::Strip { pane: a, index: 0 });
+    assert_eq!(titles(&app, a), ["y", "z", "a"]);
+    assert_eq!(app.panes[0].active, 0);
+    assert_eq!(app.panes[0].tabs[0].history.len(), 2, "with the trail");
+    assert_eq!(app.panes.len(), 2);
+
+    // Onto a pane's middle: the end of its strip.
+    app.adopt_tabs(handed(), Drop::Into { pane: b });
+    assert_eq!(titles(&app, b), ["b", "y", "z"]);
+    assert_eq!(app.focused, b);
+
+    // Onto an edge: a pane of their own, all in it.
+    app.adopt_tabs(handed(), Drop::Split { pane: b, side: Side::Right });
+    assert_eq!(app.panes.len(), 3);
+    assert_eq!(titles(&app, app.focused), ["y", "z"]);
+
+    // Onto nothing: they are not lost.
+    app.focused = a;
+    app.adopt_tabs(handed(), Drop::Nowhere);
+    assert_eq!(titles(&app, a).len(), 5);
+}
+
+#[test]
+fn a_window_opened_with_a_handover_has_the_trails_and_the_panes() {
+    use crate::handover::Handover;
+
+    let handed = Handover::parse(
+        "layout=h0.500(0,1)\nfocus=1\npane=0\ntab=1|/a|/a/b\npane=0\ntab=0|/c\n",
+    )
+    .expect("tabs");
+    let ctx = egui::Context::default();
+    let mut app = App::opening(&ctx, handed.config_with(Config::default()), Vec::new(), Side::Right);
+    app.adopt_trails(&handed);
+    assert_eq!(app.panes.len(), 2);
+    assert_eq!(app.layout.count(), 2);
+    assert_eq!(app.panes[0].tab().path, PathBuf::from("/a/b"));
+    assert_eq!(app.panes[0].tab().history, [PathBuf::from("/a"), PathBuf::from("/a/b")]);
+    assert_eq!(app.panes[0].tab().at, 1);
+    assert_eq!(app.focused, app.panes[1].id);
+}
+
+#[test]
+fn tabs_that_went_to_another_window_leave_this_one_and_a_window_with_none_left_closes() {
+    let (mut app, ctx) = app(&["/a", "/b"]);
+    let a = with_tabs(&mut app, 0, &["/a1"]);
+    let (b_id, b) = (app.panes[1].id, app.panes[1].tabs[0].uid);
+    // Run inside a pass, so what was asked of the window can be read off its output.
+    let closes = |out: &egui::FullOutput| {
+        out.viewport_output
+            .values()
+            .any(|viewport| viewport.commands.contains(&egui::ViewportCommand::Close))
+    };
+
+    let out = ctx.run_ui(Default::default(), |ui| app.sent_away(ui.ctx(), &[a[0]], false));
+    assert_eq!(titles(&app, app.panes[0].id), ["a1"]);
+    assert!(!closes(&out), "a window with tabs left stays open");
+
+    // Everything: nothing is taken out, because the window is what goes.
+    let out = ctx.run_ui(Default::default(), |ui| app.sent_away(ui.ctx(), &[a[1], b], true));
+    assert_eq!(titles(&app, b_id), ["b"]);
+    assert!(closes(&out), "a window with no tabs left closes");
+}
+
+/// A new window started with some of this window's tabs, as the app sees it before the process
+/// has shown anything.
+fn opening(uids: &[u64], process: u32, file: PathBuf, since: f64) -> between::Pending {
+    between::Pending {
+        uids: uids.to_vec(),
+        spawned: crate::handover::sys::Spawned { process, file, child: None },
+        since,
+    }
+}
+
+#[test]
+fn tabs_stay_while_a_new_window_is_starting_and_leave_when_it_shows_itself() {
+    let (mut app, ctx) = app(&["/a"]);
+    let a = with_tabs(&mut app, 0, &["/a1", "/a2"]);
+    let file = crate::sandbox::dir("handover-settle").join("tabs.txt");
+    std::fs::write(&file, "x").expect("a file in the sandbox");
+    app.pending.push(opening(&[a[1], a[2]], 4242, file.clone(), 10.0));
+    let pane = app.panes[0].id;
+
+    // Some other window is up, but not that one; and it has not been long.
+    let _ = ctx.run_ui(Default::default(), |ui| app.settle(ui.ctx(), 11.0, &[17]));
+    assert_eq!(titles(&app, pane), ["a", "a1", "a2"], "nothing leaves before it is there");
+    assert_eq!(app.pending.len(), 1);
+    assert!(app.notice.is_none());
+
+    let _ = ctx.run_ui(Default::default(), |ui| app.settle(ui.ctx(), 12.0, &[17, 4242]));
+    assert_eq!(titles(&app, pane), ["a"], "it is up: the tabs are its now");
+    assert!(app.pending.is_empty());
+    assert!(app.notice.is_none());
+    assert!(file.exists(), "the new process deletes its own file, and this one is not the new process");
+}
+
+#[test]
+fn a_new_window_that_never_opens_costs_no_tabs_and_leaves_no_file() {
+    let (mut app, ctx) = app(&["/a"]);
+    let a = with_tabs(&mut app, 0, &["/a1"]);
+    let file = crate::sandbox::dir("handover-failed").join("tabs.txt");
+    std::fs::write(&file, "x").expect("a file in the sandbox");
+    app.pending.push(opening(&[a[1]], 4242, file.clone(), 10.0));
+    let pane = app.panes[0].id;
+
+    let _ = ctx.run_ui(Default::default(), |ui| app.settle(ui.ctx(), 10.0 + 1000.0, &[]));
+    assert_eq!(titles(&app, pane), ["a", "a1"], "the tabs are still here");
+    assert!(app.pending.is_empty(), "and it is not waited for any more");
+    assert!(app.notice.is_some(), "the person is told");
+    assert!(!file.exists(), "what it was to read is taken back");
+}
+
+#[test]
+fn tabs_on_their_way_to_a_new_window_are_not_sent_a_second_time() {
+    let (mut app, ctx) = app(&["/a"]);
+    let a = with_tabs(&mut app, 0, &["/a1"]);
+    app.pending.push(opening(&[a[1]], 4242, PathBuf::from("/nowhere"), 0.0));
+    let pane = app.panes[0].id;
+    app.drag = Some(chrome::TabDrag {
+        pane,
+        tab: 1,
+        grab_dx: 0.0,
+        title: String::new(),
+        tabs: vec![a[1]],
+        live: true,
+    });
+    let _ = ctx.run_ui(Default::default(), |ui| app.let_go_outside(ui.ctx(), [0, 0], None));
+    assert!(app.drag.is_none(), "the drag ended");
+    assert_eq!(app.pending.len(), 1, "without starting another window");
+    assert!(app.notice.is_none());
+}
+
+#[test]
+fn with_other_windows_open_the_saved_tabs_are_left_as_they_are() {
+    use std::cell::Cell;
+    let (mut app, _ctx) = app(&["/a", "/b"]);
+    app.save_settings_among(None::<fn() -> Config>);
+    assert_eq!(app.config.panes.len(), 2, "alone, it writes its own tabs");
+
+    let disk = || Config {
+        panes: vec![crate::config::PaneTabs { paths: vec![PathBuf::from("/theirs")], active: 0 }],
+        layout: Some("kept".to_owned()),
+        focus: 3,
+        ..Config::default()
+    };
+
+    // Only the tabs differ from what was written: the file is not even read.
+    app.panes[0].tabs.push(Tab::new(PathBuf::from("/a1")));
+    let read = Cell::new(false);
+    app.save_settings_among(Some(|| {
+        read.set(true);
+        disk()
+    }));
+    assert!(!read.get(), "nothing here to save");
+    assert_eq!(app.config.panes[0].paths.len(), 1, "what was written is what is remembered");
+
+    // Something else changed: that is written, with the tabs the file has and not these.
+    app.show_hidden = !app.show_hidden;
+    app.save_settings_among(Some(disk));
+    assert_eq!(app.config.show_hidden, app.show_hidden, "the setting went");
+    let theirs: Vec<_> = app.config.panes.iter().map(|pane| pane.paths.clone()).collect();
+    assert_eq!(theirs, [vec![PathBuf::from("/theirs")]], "and the tabs are the other window's");
+    assert_eq!(app.config.layout.as_deref(), Some("kept"));
+    assert_eq!(app.config.focus, 3);
+
+    // Alone again, the next save is this window's own.
+    app.panes[0].tabs.push(Tab::new(PathBuf::from("/a2")));
+    app.save_settings_among(None::<fn() -> Config>);
+    assert_eq!(app.config.panes.len(), 2);
+    assert_eq!(app.config.panes[0].paths.len(), 3);
+}
+
 #[test]
 fn moving_a_panes_last_tab_away_collapses_the_split() {
     let (mut app, ctx) = app(&["/left", "/right"]);

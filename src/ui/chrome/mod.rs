@@ -122,14 +122,29 @@ pub struct TabDrag {
     /// Where in the tab the pointer took hold, so the ghost does not jump.
     pub grab_dx: f32,
     pub title: String,
+    /// Every tab the drag carries, by [`crate::pane::Tab::uid`] and in the order they sit in the
+    /// window — the grabbed one among them. One entry is the ordinary drag of one tab.
+    pub tabs: Vec<u64>,
     /// Whether the pointer has moved far enough for this to be a drag rather than
     /// a click that has not finished yet.
     pub live: bool,
 }
 
+impl TabDrag {
+    /// How many of the carried tabs are in `pane`, and where in its strip.
+    fn carried_in(&self, pane: &Pane) -> Vec<usize> {
+        pane.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| self.tabs.contains(&tab.uid))
+            .map(|(at, _)| at)
+            .collect()
+    }
+}
+
 /// Where a dragged tab would land.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Drop {
+pub enum Drop {
     /// Into a pane's own strip, at this position.
     Strip { pane: PaneId, index: usize },
     /// Onto a pane, splitting it.
@@ -320,6 +335,8 @@ pub fn title_bar(
     // The update setting's tick, and the badge beside the mark when there is one to show.
     update: Update<'_>,
     drag: &Option<TabDrag>,
+    // The tabs `Ctrl+click` has picked, by uid.
+    picked: &[u64],
     icons_cache: &mut crate::shell::icons::Icons,
     out: &mut Vec<Action>,
 ) -> Vec<Slot> {
@@ -419,6 +436,7 @@ pub fn title_bar(
                 pane,
                 pane.id == focused,
                 drag,
+                picked,
                 icons_cache,
                 out,
             ));
@@ -459,6 +477,7 @@ pub fn tab_strip(
     pane: &Pane,
     focused: bool,
     drag: &Option<TabDrag>,
+    picked: &[u64],
     icons_cache: &mut crate::shell::icons::Icons,
     out: &mut Vec<Action>,
 ) -> Vec<Slot> {
@@ -505,7 +524,8 @@ pub fn tab_strip(
         let active = pane.active == index;
         let being_dragged = drag
             .as_ref()
-            .is_some_and(|d| d.live && d.pane == pane.id && d.tab == index);
+            .is_some_and(|d| d.live && d.tabs.contains(&tab.uid));
+        let is_picked = picked.contains(&tab.uid);
         // Windows' icon for the folder this tab is on — the Downloads arrow, the machine
         // for This PC, a drive's own icon — with the painted glyph until it arrives. Tabs
         // come in tens, so a lookup per path is affordable here in a way it would not be
@@ -523,6 +543,7 @@ pub fn tab_strip(
             active,
             focused,
             being_dragged,
+            is_picked,
             shell,
             pane.id,
             index,
@@ -612,6 +633,8 @@ fn paint_tab(
     active: bool,
     pane_focused: bool,
     being_dragged: bool,
+    // Picked with `Ctrl+click`, to be carried together by the next drag.
+    picked: bool,
     shell: Option<(egui::TextureId, Rect)>,
     pane: PaneId,
     index: usize,
@@ -700,9 +723,25 @@ fn paint_tab(
     // has come down with [`crate::ui::seam`], and one step at the bottom of the dark ramp is
     // `GRAY_2` to `GRAY_3` — barely a change. So the label says it as well, which is the more
     // legible of the two channels anyway.
+    // A tab picked for a drag is *selected*, which the design system already has a vocabulary for:
+    // the selected-row fill and the accent as ink for the hairline. Over the tab's own fill rather
+    // than instead of it, because a picked tab can be the active one or under the pointer — and a
+    // theme's idea of selected comes along with every palette, which a tint of ours would not.
+    if picked && !being_dragged {
+        if let Some(fill) = crate::ui::row_fill(t, true, false) {
+            ui.painter().rect_filled(rect, corner, fill);
+        }
+        ui.painter().rect_stroke(
+            rect,
+            corner,
+            Stroke::new(1.0, t.accent.mark),
+            StrokeKind::Inside,
+        );
+        filled = true;
+    }
     let text_color = if being_dragged {
         t.text.disabled
-    } else if (active && pane_focused) || pointer_over {
+    } else if (active && pane_focused) || pointer_over || picked {
         t.text.primary
     } else {
         t.text.secondary
@@ -807,8 +846,15 @@ fn paint_tab(
     }
 
     // Clicks. A middle click closes, as everywhere else that has tabs.
+    //
+    // `Ctrl+click` picks the tab for a drag and nothing else — it does not switch to it — and a
+    // plain click puts the picks away, as it does in a browser.
     if response.clicked() {
-        out.push(Action::ActivateTab { pane, tab: index });
+        if ui.input(|i| i.modifiers.command) {
+            out.push(Action::TogglePick { pane, tab: index });
+        } else {
+            out.push(Action::ActivateTab { pane, tab: index });
+        }
     }
     if response.middle_clicked() {
         out.push(Action::CloseTab { pane, tab: index });
@@ -1262,6 +1308,100 @@ pub fn resolve_drag(
 
     let target = drop_target(pointer, slots, panes, state);
 
+    paint_drag(ctx, t, panes, slots, state, pointer, target);
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+
+    if !held {
+        let from = (state.pane, state.tab);
+        // One tab is the drag this always was, and says so in the actions it has always sent; more
+        // than one names its tabs, since their indexes are all about to move under each other.
+        let several = state.tabs.len() > 1;
+        match target {
+            Drop::Strip { pane, index } if several => out.push(Action::MoveTabs {
+                uids: state.tabs.clone(),
+                to: pane,
+                index,
+            }),
+            Drop::Into { pane } if several => out.push(Action::MoveTabs {
+                uids: state.tabs.clone(),
+                to: pane,
+                index: usize::MAX,
+            }),
+            Drop::Split { pane, side } if several => out.push(Action::SplitTabs {
+                uids: state.tabs.clone(),
+                target: pane,
+                side,
+            }),
+            Drop::Strip { pane, index } => out.push(Action::MoveTab {
+                from: from.0,
+                tab: from.1,
+                to: pane,
+                index,
+            }),
+            Drop::Into { pane } => out.push(Action::MoveTab {
+                from: from.0,
+                tab: from.1,
+                to: pane,
+                index: usize::MAX,
+            }),
+            Drop::Split { pane, side } => out.push(Action::SplitTab {
+                from: from.0,
+                tab: from.1,
+                target: pane,
+                side,
+            }),
+            Drop::Nowhere => {}
+        }
+        *drag = None;
+    }
+}
+
+/// A drag that began in another window, as this one sees it: no tab of ours is being carried, so
+/// everywhere accepts it, and the ghost names what the other window said it is holding.
+pub fn foreign_drag(title: String) -> TabDrag {
+    TabDrag {
+        // No pane has this id — they are counted from one.
+        pane: 0,
+        tab: 0,
+        grab_dx: 0.0,
+        title,
+        tabs: Vec::new(),
+        live: true,
+    }
+}
+
+/// Draw a drag from another window with its pointer at `pointer`. What [`resolve_drag`] does for a
+/// drag of this window's own, less the part that needs the button — which is [`land_foreign`].
+pub fn show_foreign(
+    ui: &Ui,
+    t: &Theme,
+    panes: &[Pane],
+    slots: &[Slot],
+    state: &TabDrag,
+    pointer: Pos2,
+) {
+    let target = drop_target(pointer, slots, panes, state);
+    paint_drag(ui.ctx(), t, panes, slots, state, pointer, target);
+}
+
+/// Where tabs let go of at `pointer` by another window land in this one.
+pub fn land_foreign(panes: &[Pane], slots: &[Slot], state: &TabDrag, pointer: Pos2) -> Drop {
+    drop_target(pointer, slots, panes, state)
+}
+
+/// Everything a drag draws: where it could go, where it would go, and the tab itself.
+///
+/// Split out of [`resolve_drag`] so a drag that began in *another window* — see
+/// [`show_foreign`] — is drawn by the one routine, and cannot drift from a drag that began here.
+fn paint_drag(
+    ctx: &egui::Context,
+    t: &Theme,
+    panes: &[Pane],
+    slots: &[Slot],
+    state: &TabDrag,
+    pointer: Pos2,
+    target: Drop,
+) {
     // The preview goes in a foreground layer: the panes are drawn after this
     // function runs, and a layer is ordered by rank rather than by when it was
     // added to.
@@ -1312,33 +1452,6 @@ pub fn resolve_drag(
 
     // The ghost, following the pointer.
     ghost(&painter, t, pointer, state);
-    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-
-    if !held {
-        let from = (state.pane, state.tab);
-        match target {
-            Drop::Strip { pane, index } => out.push(Action::MoveTab {
-                from: from.0,
-                tab: from.1,
-                to: pane,
-                index,
-            }),
-            Drop::Into { pane } => out.push(Action::MoveTab {
-                from: from.0,
-                tab: from.1,
-                to: pane,
-                index: usize::MAX,
-            }),
-            Drop::Split { pane, side } => out.push(Action::SplitTab {
-                from: from.0,
-                tab: from.1,
-                target: pane,
-                side,
-            }),
-            Drop::Nowhere => {}
-        }
-        *drag = None;
-    }
 }
 
 /// Which drop the pointer is currently over.
@@ -1369,9 +1482,17 @@ fn drop_target(pointer: Pos2, slots: &[Slot], panes: &[Pane], state: &TabDrag) -
             index = slot.tab + 1;
         }
 
-        // Dropping a tab back where it already is means nothing.
-        if pane == state.pane && (index == state.tab || index == state.tab + 1) {
-            return Drop::Nowhere;
+        // Dropping the tabs back where they already are means nothing: they are all in this strip,
+        // side by side, and the caret is at either end of them or between them.
+        if let Some(here) = panes.iter().find(|p| p.id == pane) {
+            let carried = state.carried_in(here);
+            if carried.len() == state.tabs.len()
+                && carried.last().zip(carried.first()).is_some_and(|(last, first)| {
+                    last - first + 1 == carried.len() && (*first..=*last + 1).contains(&index)
+                })
+            {
+                return Drop::Nowhere;
+            }
         }
         return Drop::Strip { pane, index };
     }
@@ -1392,22 +1513,25 @@ fn drop_target(pointer: Pos2, slots: &[Slot], panes: &[Pane], state: &TabDrag) -
     Drop::Nowhere
 }
 
-/// Whether dropping the dragged tab in this zone of this pane would do anything.
+/// Whether dropping the dragged tabs in this zone of this pane would do anything.
 ///
-/// Both no-ops are about the pane the tab came *from*: moving it into the strip it is already
-/// in, and splitting a pane off itself when that tab is all the pane holds — which would leave
-/// an empty pane behind.
+/// Both no-ops are about a pane that already holds some of what is carried: moving into it when
+/// it holds all of it, and splitting it when what is carried is all the pane holds — which would
+/// leave an empty pane behind.
 ///
 /// Asked by [`drop_target`] of the one zone the pointer is in, and by the hints of all of them,
 /// so a grey rect is never drawn where a release would do nothing.
 fn accepts(pane: &Pane, state: &TabDrag, zone: Zone) -> bool {
-    if pane.id != state.pane {
+    let carried = state.carried_in(pane).len();
+    // A pane holding none of what is being carried takes anything.
+    if carried == 0 {
         return true;
     }
-    // `pane` is the one the tab came from, so it is the one whose tabs are counted.
     match zone {
-        Zone::Into => false,
-        Zone::Split(_) => pane.tabs.len() > 1,
+        // Moving into a pane is a no-op once everything carried is already in it.
+        Zone::Into => carried < state.tabs.len(),
+        // And a split leaves the pane with what it did not lose — which has to be something.
+        Zone::Split(_) => pane.tabs.len() > carried,
     }
 }
 

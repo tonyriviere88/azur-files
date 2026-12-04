@@ -30,6 +30,7 @@ use crate::ui::sidebar::{self, Sections};
 use crate::ui::{filelist, GUTTER};
 
 mod action;
+mod between;
 /// The developer flags' half of the program, which a shipped build does not carry: see the
 /// `devtools` feature in `Cargo.toml`.
 #[cfg(any(test, feature = "devtools"))]
@@ -207,6 +208,19 @@ pub struct App {
     closed: Vec<PathBuf>,
 
     drag: Option<TabDrag>,
+    /// The tabs `Ctrl+click` has picked, by [`Tab::uid`]: what the next drag of one of them
+    /// carries. Emptied by a plain click on any tab and by a drag of a tab that is not among
+    /// them; a closed tab falls out by itself, since nothing carries its uid any more.
+    picked: Vec<u64>,
+    /// A drag of tabs from *another window* that is over this one, while it is. See [`between`].
+    foreign: Option<between::Foreign>,
+    /// The other window this window's own drag is over, which has been told so.
+    over: Option<isize>,
+    /// When it was last told, so it is told thirty times a second and not once a frame.
+    hover_sent: f64,
+    /// New windows started with tabs from this one, whose tabs have not left yet: they leave when
+    /// the window is there to have them. See [`between::Pending`].
+    pending: Vec<between::Pending>,
     /// Events for egui that no platform event will bring — see [`App::release_buttons`].
     injected: Vec<egui::Event>,
     /// Tells us when a folder on screen changes underneath us.
@@ -718,6 +732,11 @@ impl App {
             focused,
             closed: Vec::new(),
             drag: None,
+            picked: Vec::new(),
+            foreign: None,
+            over: None,
+            hover_sent: f64::NEG_INFINITY,
+            pending: Vec::new(),
             injected: Vec::new(),
             watch: crate::watch::Watch::new(ctx),
             crumbs: CrumbMenu::default(),
@@ -863,8 +882,45 @@ impl App {
     /// It does not make two windows *merge* — the one that changed something still wins for
     /// everything. That needs re-reading the file and reconciling it, which is a bigger decision
     /// than a guard.
+    ///
+    /// # The tabs are the last window's to write
+    ///
+    /// What the next launch opens with is one window's tabs and panes, so with several windows
+    /// open it is a question whose they are. **The last window to close**: the one still open is the
+    /// one that was open at the end, and any other writing its own tabs on the way out would be
+    /// overwritten by the next one to close anyway. So while another window is open this one leaves
+    /// the saved tabs as they are on disk — its bookmarks, its sort and the rest are still written —
+    /// and the window that finds itself alone writes its own.
+    ///
+    /// Whether or not this window's tabs have changed: [`Self::config`] is what this window last
+    /// wrote *or was opened with*, and a window opened with a handover holds tabs that were never
+    /// on disk, so an unchanged session is not a session the file already has.
     pub fn save_settings(&mut self) {
-        let settings = self.settings();
+        if crate::handover::sys::others().is_empty() {
+            self.save_settings_among(None::<fn() -> Config>);
+        } else {
+            self.save_settings_among(Some(Config::load));
+        }
+    }
+
+    /// [`Self::save_settings`] told whether it is alone: `None` when it is, and when it is not, how
+    /// to read what is on disk — which is asked only if this window has anything to write.
+    fn save_settings_among(&mut self, others: Option<impl FnOnce() -> Config>) {
+        let mut settings = self.settings();
+        if let Some(read_disk) = others {
+            // Nothing but the tabs differ from what was written: there is nothing here to save.
+            let mut probe = settings.clone();
+            probe.panes = self.config.panes.clone();
+            probe.layout = self.config.layout.clone();
+            probe.focus = self.config.focus;
+            if probe.to_text() == self.config.to_text() {
+                return;
+            }
+            let disk = read_disk();
+            settings.panes = disk.panes;
+            settings.layout = disk.layout;
+            settings.focus = disk.focus;
+        }
         // Nothing this window would write differs from what it already wrote. Which also quietly
         // removes the no-op saves a gesture can ask for — a splitter dragged back to where it
         // started marks the settings dirty and has changed nothing.
@@ -1122,6 +1178,105 @@ impl App {
             }
         }
         Some(tab)
+    }
+
+    /// `uids` in the order the tabs sit in the window — panes in layout order, each pane's tabs
+    /// in strip order — leaving out any that no longer exist. What a drag of several tabs carries
+    /// and drops, so the order they were picked in does not decide the order they land in.
+    fn in_window_order(&self, uids: &[u64]) -> Vec<u64> {
+        let mut order = Vec::new();
+        self.layout.panes(&mut order);
+        order
+            .iter()
+            .filter_map(|id| self.pane_ref(*id))
+            .flat_map(|pane| pane.tabs.iter())
+            .map(|tab| tab.uid)
+            .filter(|uid| uids.contains(uid))
+            .collect()
+    }
+
+    /// What a drag that took hold of tab `grabbed` carries: every picked tab when that one is
+    /// among them, and otherwise just it — which also puts the picks away, since a drag of
+    /// something else is a new gesture rather than a part of the old one.
+    fn carried_by(&mut self, grabbed: u64) -> Vec<u64> {
+        if self.picked.contains(&grabbed) {
+            self.in_window_order(&self.picked)
+        } else {
+            self.picked.clear();
+            vec![grabbed]
+        }
+    }
+
+    /// Take the tabs named by `uids` out of whichever panes hold them, in the order named, and drop
+    /// every pane that is left with none — except `keep`, which the caller is about to put tabs
+    /// back into. A pane's active tab stays the same tab where it stayed, and moves to its
+    /// neighbour where it did not.
+    fn take_tabs(&mut self, uids: &[u64], keep: Option<PaneId>) -> Vec<Tab> {
+        let mut taken: Vec<Tab> = Vec::new();
+        let ids: Vec<PaneId> = self.panes.iter().map(|p| p.id).collect();
+        for id in ids {
+            let Some(position) = self.panes.iter().position(|p| p.id == id) else {
+                continue;
+            };
+            let pane = &mut self.panes[position];
+            let front = pane.tabs.get(pane.active).map(|tab| tab.uid);
+            let before = taken.len();
+            // Back to front, so each removal leaves the indexes of the ones still to be looked at.
+            for at in (0..pane.tabs.len()).rev() {
+                if uids.contains(&pane.tabs[at].uid) {
+                    taken.push(pane.tabs.remove(at));
+                }
+            }
+            if taken.len() == before {
+                continue;
+            }
+            if pane.tabs.is_empty() {
+                if keep != Some(id) {
+                    self.drop_emptied_pane(position, id);
+                }
+            } else {
+                let stayed = front.and_then(|uid| pane.tabs.iter().position(|t| t.uid == uid));
+                match stayed {
+                    Some(at) => pane.active = at,
+                    None => pane.show_tab(pane.active.min(pane.tabs.len() - 1)),
+                }
+            }
+        }
+        taken.sort_by_key(|tab| uids.iter().position(|uid| *uid == tab.uid));
+        taken
+    }
+
+    /// [`App::move_tab`] for several tabs at once. `at` is where the first lands, measured with all
+    /// of them still in their strips — the caret's own position — so the tabs that were in front of
+    /// it in the target strip are subtracted, which is what the one-tab case does with its single one.
+    fn move_tabs(&mut self, uids: &[u64], to: PaneId, at: usize) {
+        let Some(pane) = self.pane_ref(to) else { return };
+        let at = at.min(pane.tabs.len());
+        let ahead = pane.tabs[..at]
+            .iter()
+            .filter(|tab| uids.contains(&tab.uid))
+            .count();
+        let tabs = self.take_tabs(uids, Some(to));
+        if tabs.is_empty() {
+            return;
+        }
+        let Some(pane) = self.pane_mut(to) else {
+            // The destination went away; keep the tabs by putting them back somewhere.
+            let anchor = self.focused;
+            if let Some(pane) = self.pane_mut(anchor) {
+                for tab in tabs {
+                    pane.push_tab(tab);
+                }
+            }
+            return;
+        };
+        let first = (at - ahead).min(pane.tabs.len());
+        for (offset, tab) in tabs.into_iter().enumerate() {
+            pane.tabs.insert(first + offset, tab);
+        }
+        pane.show_tab(first);
+        self.focused = to;
+        self.config_dirty = true;
     }
 
     fn move_tab(&mut self, from: PaneId, index: usize, to: PaneId, at: usize) {

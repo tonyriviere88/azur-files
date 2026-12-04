@@ -412,6 +412,10 @@ pub struct Tab {
     pub trail_gone: Option<PathBuf>,
     /// What the tab strip shows.
     pub title: String,
+    /// Who this tab is, for as long as it exists: unlike its index it does not move when a
+    /// neighbour is closed, and unlike [`Tab::view`] it does not change when the tab navigates.
+    /// What the tab strip's multi-selection and a drag carrying several tabs name them by.
+    pub uid: u64,
 
     /// Everywhere this tab has been, and where in that trail it is. Back and
     /// Forward move `at`; navigating anywhere else truncates the future, which is
@@ -874,6 +878,7 @@ impl Tab {
         let path = path.into();
         Self {
             title: display_name(&path),
+            uid: next_view(),
             history: vec![path.clone()],
             at: 0,
             trail: path.clone(),

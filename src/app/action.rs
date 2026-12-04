@@ -64,6 +64,18 @@ pub enum Action {
     MoveTab { from: PaneId, tab: usize, to: PaneId, index: usize },
     /// Pull a tab out into a new pane beside `target`.
     SplitTab { from: PaneId, tab: usize, target: PaneId, side: Side },
+    /// `Ctrl+click` on a tab: add it to the tabs picked for a drag, or take it out if it was there.
+    /// Picking never activates the tab.
+    TogglePick { pane: PaneId, tab: usize },
+    /// [`Action::MoveTab`] for a drag carrying several tabs, named by [`crate::pane::Tab::uid`] in
+    /// the order they were carried. `index` is where the first lands, measured with all of them
+    /// still in place.
+    MoveTabs { uids: Vec<u64>, to: PaneId, index: usize },
+    /// [`Action::SplitTab`] for several: they all land in the one new pane.
+    SplitTabs { uids: Vec<u64>, target: PaneId, side: Side },
+    /// Tabs another window let go of over this one, to be put where the pointer was: into a strip,
+    /// into a pane, or into a pane of their own beside one. See [`crate::handover`].
+    AdoptTabs { tabs: Box<crate::handover::Handover>, to: chrome::Drop },
     /// Open a path in a new pane beside `pane`.
     OpenInSplit { pane: PaneId, path: PathBuf, side: Side },
 
@@ -443,6 +455,10 @@ impl Action {
             Self::BeginTabDrag { .. } => "BeginTabDrag",
             Self::MoveTab { .. } => "MoveTab",
             Self::SplitTab { .. } => "SplitTab",
+            Self::TogglePick { .. } => "TogglePick",
+            Self::MoveTabs { .. } => "MoveTabs",
+            Self::SplitTabs { .. } => "SplitTabs",
+            Self::AdoptTabs { .. } => "AdoptTabs",
             Self::OpenInSplit { .. } => "OpenInSplit",
             Self::Navigate { .. } => "Navigate",
             Self::NavigateNewTab { .. } => "NavigateNewTab",
