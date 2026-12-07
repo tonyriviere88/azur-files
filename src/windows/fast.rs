@@ -558,7 +558,13 @@ impl Engine<'_> {
         let mut flags = COPY_FILE_FAIL_IF_EXISTS;
         if found.is_link() {
             flags |= COPY_FILE_COPY_SYMLINK;
-        } else if found.size >= UNBUFFERED {
+        } else if found.size >= UNBUFFERED
+            && !crate::shell::over_network(&from)
+            && !crate::shell::over_network(&to)
+        {
+            // Never over SMB: measured on an 857 MB exe on a mapped share, `CopyFile2` with
+            // NO_BUFFERING sat 70-90 s before the first byte (and so the first progress
+            // callback), where the buffered call began in 0.2 s.
             flags |= COPY_FILE_NO_BUFFERING;
         }
         let progress = Progress {
